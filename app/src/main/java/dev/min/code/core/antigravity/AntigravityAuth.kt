@@ -27,6 +27,7 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Antigravity Google 账号登录状态机。 */
 sealed interface AntigravityLoginState {
@@ -200,7 +201,7 @@ class AntigravityAuth(
             val nonce = randomNonceHex()
             val prefix = "MIN_AGY_AUTH_$nonce="
             val bridgeDir = attempt.bridgeDir ?: error("Missing bridge directory")
-            val (guestScript, mount) = writeReadOnlyBridgeScript(bridgeDir, nonce)
+            val (guestDir, guestScript, mount) = writeReadOnlyBridgeDir(bridgeDir, nonce)
 
             val urlReceived = AtomicBoolean(false)
             val urlGuardJob = scope.launch(Dispatchers.IO) {
@@ -218,7 +219,11 @@ class AntigravityAuth(
                     launch = {
                         val proc = browserProcessLauncher(
                             prepared,
-                            mapOf("BROWSER" to guestScript),
+                            mapOf(
+                                "BROWSER" to guestScript,
+                                "PATH" to "$guestDir:$ANTIGRAVITY_PATH",
+                                "DISPLAY" to ":0",
+                            ),
                             listOf(mount),
                         )
                         if (!attempt.attachProcess(proc)) throw CancellationException("Login attempt cancelled")
@@ -240,6 +245,13 @@ class AntigravityAuth(
                 if (attempt.cancelled.get()) return@launchExclusiveAttempt
                 if (authRes.isFailure) {
                     val err = authRes.exceptionOrNull()
+                    val msg = err?.message.orEmpty()
+                    // 若当前环境仍被 agy 判为无图形浏览器（且为个人账号），自动无感切到官方验证码登录
+                    if (!enterprise && !urlReceived.get() && msg.contains("No browser is available", ignoreCase = true)) {
+                        urlGuardJob.cancel()
+                        startCodeLogin()
+                        return@launchExclusiveAttempt
+                    }
                     val reason = if (err is AcpTimeoutException) AntigravityLoginFailure.TIMEOUT else AntigravityLoginFailure.ERROR
                     setStateIfCurrent(attempt, AntigravityLoginState.Failed(reason, err?.message))
                     return@launchExclusiveAttempt
@@ -272,7 +284,7 @@ class AntigravityAuth(
      */
     fun startCodeLogin() {
         val targetMode = AntigravityAuthMode.GOOGLE_ACCOUNT
-        launchExclusiveAttempt(needsBridge = false) { attempt ->
+        launchExclusiveAttempt(needsBridge = true) { attempt ->
             if (!isCliInstalled()) {
                 setStateIfCurrent(attempt, AntigravityLoginState.Failed(AntigravityLoginFailure.CLI_MISSING))
                 return@launchExclusiveAttempt
@@ -283,8 +295,18 @@ class AntigravityAuth(
                 return@launchExclusiveAttempt
             }
 
+            // 用只读空操作替身盖住 xdg-open / BROWSER，避免 agy acp --login 顺手触发全局 GuestBrowserBridge 重复弹窗
+            val bridgeDir = attempt.bridgeDir ?: error("Missing bridge directory")
+            val (guestDir, guestNoop, mount) = writeReadOnlyNoopBrowserDir(bridgeDir, randomNonceHex())
+
             val proc = try {
-                codeProcessLauncher(emptyMap(), emptyList())
+                codeProcessLauncher(
+                    mapOf(
+                        "BROWSER" to guestNoop,
+                        "PATH" to "$guestDir:$ANTIGRAVITY_PATH",
+                    ),
+                    listOf(mount),
+                )
             } catch (e: Exception) {
                 setStateIfCurrent(attempt, AntigravityLoginState.Failed(AntigravityLoginFailure.ERROR, e.message))
                 return@launchExclusiveAttempt
@@ -293,6 +315,7 @@ class AntigravityAuth(
 
             val urlFound = AtomicBoolean(false)
             val timedOut = AtomicBoolean(false)
+            val lastOutputDetail = AtomicReference<String?>(null)
             val urlTimer = scope.launch(Dispatchers.IO) {
                 delay(URL_TIMEOUT_MS)
                 if (!urlFound.get() && !attempt.cancelled.get()) {
@@ -312,6 +335,10 @@ class AntigravityAuth(
                     BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { err ->
                         while (!attempt.cancelled.get()) {
                             val line = err.readLine() ?: break
+                            val trimmed = line.trim()
+                            if (trimmed.isNotEmpty() && !trimmed.contains("accounts.google.com")) {
+                                lastOutputDetail.set(trimmed.take(240))
+                            }
                             if (!urlFound.get()) {
                                 extractGoogleAuthorizeUrl(line)?.let { url ->
                                     if (urlFound.compareAndSet(false, true)) {
@@ -329,29 +356,27 @@ class AntigravityAuth(
                     BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
                         val lineBuf = StringBuilder()
                         val charBuf = CharArray(512)
+                        fun handleCompletedLine(raw: String) {
+                            val trimmed = raw.trim()
+                            if (trimmed.isEmpty()) return
+                            val matched = if (!urlFound.get()) extractGoogleAuthorizeUrl(trimmed) else null
+                            if (matched != null && urlFound.compareAndSet(false, true)) {
+                                setStateIfCurrent(attempt, AntigravityLoginState.CodeEntry(matched))
+                            } else if (urlFound.get() && !trimmed.contains("accounts.google.com") && !trimmed.startsWith("Then paste", ignoreCase = true)) {
+                                lastOutputDetail.set(trimmed.take(240))
+                            }
+                        }
                         while (!attempt.cancelled.get()) {
                             val n = reader.read(charBuf)
                             if (n < 0) {
                                 // EOF 时检查最后未换行的残余缓冲
-                                if (lineBuf.isNotEmpty() && !urlFound.get()) {
-                                    extractGoogleAuthorizeUrl(lineBuf.toString())?.let { url ->
-                                        if (urlFound.compareAndSet(false, true)) {
-                                            setStateIfCurrent(attempt, AntigravityLoginState.CodeEntry(url))
-                                        }
-                                    }
-                                }
+                                if (lineBuf.isNotEmpty()) handleCompletedLine(lineBuf.toString())
                                 break
                             }
                             for (i in 0 until n) {
                                 val ch = charBuf[i]
                                 if (ch == '\n' || ch == '\r') {
-                                    if (lineBuf.isNotEmpty() && !urlFound.get()) {
-                                        extractGoogleAuthorizeUrl(lineBuf.toString())?.let { url ->
-                                            if (urlFound.compareAndSet(false, true)) {
-                                                setStateIfCurrent(attempt, AntigravityLoginState.CodeEntry(url))
-                                            }
-                                        }
-                                    }
+                                    if (lineBuf.isNotEmpty()) handleCompletedLine(lineBuf.toString())
                                     lineBuf.setLength(0)
                                 } else if (lineBuf.length < MAX_LINE_CHARS) {
                                     lineBuf.append(ch)
@@ -369,7 +394,10 @@ class AntigravityAuth(
                 if (exitCode != 0) {
                     setStateIfCurrent(
                         attempt,
-                        AntigravityLoginState.Failed(AntigravityLoginFailure.ERROR, "agy --login exited with $exitCode"),
+                        AntigravityLoginState.Failed(
+                            AntigravityLoginFailure.ERROR,
+                            lastOutputDetail.get() ?: "agy --login exited with $exitCode",
+                        ),
                     )
                     return@launchExclusiveAttempt
                 }
@@ -482,15 +510,34 @@ class AntigravityAuth(
         }
     }
 
-    private fun writeReadOnlyBridgeScript(hostDir: File, nonce: String): Pair<String, WorkspaceBindMount> {
-        val script = File(hostDir, "open.sh")
-        script.writeText("#!/bin/sh\nprintf 'MIN_AGY_AUTH_%s=%s\\n' '$nonce' \"\$1\" >&2\n", Charsets.UTF_8)
-        // 只读 + 可执行（0555），guest 无法篡改脚本内容
-        script.setWritable(false, false)
-        script.setReadable(true, false)
-        script.setExecutable(true, false)
+    /**
+     * 在宿主私有目录写入只读可执行（0555）的 `open.sh` 以及 `xdg-open` / `sensible-browser` / `www-browser` 替身：
+     * Linux 上的官方 `agy` 直接调 `xdg-open`（不看 `$BROWSER`），把该目录排在 `PATH` 最前即可 100% 接管且绑定本次随机 nonce。
+     */
+    private fun writeReadOnlyBridgeDir(hostDir: File, nonce: String): Triple<String, String, WorkspaceBindMount> {
+        val body = "#!/bin/sh\nprintf 'MIN_AGY_AUTH_%s=%s\\n' '$nonce' \"\$1\" >&2\n"
+        return writeReadOnlyBrowserShims(hostDir, nonce, body)
+    }
+
+    /** 验证码模式专用只读空操作替身，防止 `agy acp --login` 触发全局 `GuestBrowserBridge` 弹窗。 */
+    private fun writeReadOnlyNoopBrowserDir(hostDir: File, nonce: String): Triple<String, String, WorkspaceBindMount> {
+        return writeReadOnlyBrowserShims(hostDir, nonce, "#!/bin/sh\nexit 0\n")
+    }
+
+    private fun writeReadOnlyBrowserShims(
+        hostDir: File,
+        nonce: String,
+        scriptBody: String,
+    ): Triple<String, String, WorkspaceBindMount> {
+        for (name in BRIDGE_SHIM_NAMES) {
+            val script = File(hostDir, name)
+            script.writeText(scriptBody, Charsets.UTF_8)
+            script.setWritable(false, false)
+            script.setReadable(true, false)
+            script.setExecutable(true, false)
+        }
         val guestDir = "/tmp/.min-agy-auth-$nonce"
-        return "$guestDir/open.sh" to WorkspaceBindMount(source = hostDir, target = guestDir)
+        return Triple(guestDir, "$guestDir/open.sh", WorkspaceBindMount(source = hostDir, target = guestDir))
     }
 
     private fun randomNonceHex(): String {
@@ -505,6 +552,7 @@ class AntigravityAuth(
         private const val LOGIN_TIMEOUT_MS = 300_000L
         private const val LOGOUT_TIMEOUT_MS = 20_000L
         private const val MAX_LINE_CHARS = 8_192
+        private val BRIDGE_SHIM_NAMES = listOf("open.sh", "xdg-open", "sensible-browser", "www-browser")
 
         private fun reapProcess(process: Process) {
             runCatching { process.outputStream.close() }

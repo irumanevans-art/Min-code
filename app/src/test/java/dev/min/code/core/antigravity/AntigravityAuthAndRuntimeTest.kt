@@ -166,19 +166,21 @@ class AntigravityAuthAndRuntimeTest {
         val launched = AtomicInteger(0)
         val procs = mutableListOf<ControllableProcess>()
         val receivedCodes = mutableListOf<String>()
+        var capturedCodeEnv: Map<String, String> = emptyMap()
 
         val auth = AntigravityAuth(
             runtime = null,
             settingsStore = settingsStore,
             scope = scope,
-            codeProcessLauncher = { _, _ ->
+            codeProcessLauncher = { env, _ ->
+                capturedCodeEnv = env
                 launched.incrementAndGet()
                 val p = ControllableProcess()
                 procs += p
                 Thread {
-                    // Emit Google OAuth URL split across two chunks without newline between them!
-                    val part1 = "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=test123"
-                    val part2 = "&response_type=code&redirect_uri=urn:ietf:wg:oauth:2.0:oob\n"
+                    // Emit real Google OAuth URL from `agy acp --login` (redirect_uri=https://antigravity.google/oauth-callback) split across two chunks!
+                    val part1 = "Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=test123"
+                    val part2 = "&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=xyz\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n"
                     p.stdoutOut.write(part1.toByteArray())
                     p.stdoutOut.flush()
                     Thread.sleep(60)
@@ -206,8 +208,12 @@ class AntigravityAuthAndRuntimeTest {
             }
             val codeState = auth.login.value as AntigravityLoginState.CodeEntry
             assertTrue(
-                "URL must not be truncated at chunk boundary: ${codeState.url}",
-                codeState.url.endsWith("redirect_uri=urn:ietf:wg:oauth:2.0:oob"),
+                "URL must accept real antigravity.google/oauth-callback redirect_uri without chunk truncation: ${codeState.url}",
+                codeState.url.contains("redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback"),
+            )
+            assertTrue(
+                "Code login must mount a noop xdg-open bridge ahead of PATH to prevent duplicate GuestBrowserBridge cards",
+                capturedCodeEnv["PATH"].orEmpty().startsWith("/tmp/.min-agy-auth-"),
             )
 
             auth.submitAuthCode("4/0A-sample-code")
@@ -225,6 +231,79 @@ class AntigravityAuthAndRuntimeTest {
             delay(100)
             assertEquals(AntigravityLoginState.Idle, auth.login.value)
             assertTrue("All processes must be dead after cancel", procs.none { it.isAlive })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `AntigravityAuth browser login mounts xdg-open with DISPLAY and falls back to code login if browser unavailable`() = runBlocking {
+        val fx = SettingsStoreFixture()
+        val settingsStore = fx.store
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        var capturedBrowserEnv: Map<String, String> = emptyMap()
+        var bridgeShimsChecked = false
+        val codeLoginInvoked = AtomicBoolean(false)
+
+        val auth = AntigravityAuth(
+            runtime = null,
+            settingsStore = settingsStore,
+            scope = scope,
+            browserProcessLauncher = { _, env, mounts ->
+                capturedBrowserEnv = env
+                val hostDir = mounts.single().source
+                bridgeShimsChecked = File(hostDir, "xdg-open").isFile &&
+                    File(hostDir, "open.sh").isFile &&
+                    !File(hostDir, "xdg-open").canWrite()
+                val p = ControllableProcess()
+                Thread {
+                    val reader = BufferedReader(InputStreamReader(p.stdinIn))
+                    // 1. initialize
+                    reader.readLine()
+                    p.stdoutOut.write("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}""" .toByteArray() + '\n'.code.toByte())
+                    p.stdoutOut.flush()
+                    // 2. authenticate -> simulate BrowserUnavailableError
+                    reader.readLine()
+                    p.stdoutOut.write(
+                        """{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"No browser is available here (no DISPLAY). Run agy acp --login."}}"""
+                            .toByteArray() + '\n'.code.toByte(),
+                    )
+                    p.stdoutOut.flush()
+                    p.finish(0)
+                }.apply { isDaemon = true; start() }
+                p
+            },
+            codeProcessLauncher = { _, _ ->
+                codeLoginInvoked.set(true)
+                val p = ControllableProcess()
+                Thread {
+                    val url = "  https://accounts.google.com/o/oauth2/auth?client_id=abc&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s1\n"
+                    p.stdoutOut.write(url.toByteArray())
+                    p.stdoutOut.flush()
+                    BufferedReader(InputStreamReader(p.stdinIn)).readLine()
+                    p.finish(0)
+                }.apply { isDaemon = true; start() }
+                p
+            },
+            verifyAuth = { true },
+            createBridgeDir = { temp.newFolder("bridge_${System.nanoTime()}") },
+            isCliInstalled = { true },
+            prepareConfig = { it },
+        )
+
+        try {
+            auth.startBrowserLogin(enterprise = false)
+            val deadline = System.currentTimeMillis() + 4_000L
+            while (auth.login.value !is AntigravityLoginState.CodeEntry && System.currentTimeMillis() < deadline) {
+                delay(20)
+            }
+            assertEquals(":0", capturedBrowserEnv["DISPLAY"])
+            assertTrue("PATH must prepend nonce bridge dir", capturedBrowserEnv["PATH"].orEmpty().startsWith("/tmp/.min-agy-auth-"))
+            assertTrue("Host bridge dir must contain read-only xdg-open and open.sh", bridgeShimsChecked)
+            assertTrue("Must auto-fallback to code login when agy reports no browser", codeLoginInvoked.get())
+            assertTrue("State must transition to CodeEntry with paste input", auth.login.value is AntigravityLoginState.CodeEntry)
+            auth.cancelLogin()
         } finally {
             scope.cancel()
         }

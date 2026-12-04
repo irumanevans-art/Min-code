@@ -4,6 +4,13 @@
 
 ## 未发布
 
+## 2.1.42-beta.1（测试版） — 2026-12-04
+
+- **修复 Antigravity Google 登录看不到验证码粘贴入口与回调失败的问题**：
+  - 官方 `agy acp --login` 使用的回调地址为 `https://antigravity.google/oauth-callback`，已放行 `antigravity.google` 并在收到授权链接后立即展示验证码 / 完整回调链接输入框与「从剪贴板粘贴」按钮；
+  - 默认浏览器登录新增只读 `xdg-open` / `sensible-browser` / `www-browser` 桥接并注入 `DISPLAY=:0`，让 proot 下的官方 `agy` 可直接走本机回环回调免粘贴完成登录；若环境仍判无浏览器则自动切到验证码输入模式；
+  - 验证码模式屏蔽全局 `GuestBrowserBridge` 重复弹窗，并在切回应用或重建页面时保活登录弹窗、绝不中断正在等待粘贴的登录流程。
+
 ## 2.1.41-beta.1（测试版） — 2026-12-04
 
 - **修复 Antigravity CLI 下载解压失败（`Archive does not contain agy binary`）**：Google 官方 Linux 压缩包内的原生二进制名为 `antigravity`（`install.sh` 解出后再复制为 `agy`），已修正归档提取匹配 `antigravity` 与 `agy`，同时兼容裸二进制分发，并将首次 `--version` 探活超时放宽至 30 秒。

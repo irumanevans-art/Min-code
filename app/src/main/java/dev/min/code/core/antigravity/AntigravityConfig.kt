@@ -171,7 +171,8 @@ private fun isAllowedOAuthRedirectUri(raw: String): Boolean {
     val host = uri.host?.lowercase() ?: return false
     if (scheme == "http" && host in setOf("localhost", "127.0.0.1", "[::1]", "::1")) return true
     if (scheme == "https" && (
-            host == "codeassist.google.com" ||
+            host == "antigravity.google" ||
+                host == "codeassist.google.com" ||
                 host == "accounts.google.com" ||
                 host.endsWith(".google.com") ||
                 host.endsWith(".googleapis.com")
@@ -253,11 +254,11 @@ internal fun antigravityEnv(
  */
 internal fun antigravityUnsetPrefix(authMode: AntigravityAuthMode): String = when (authMode) {
     AntigravityAuthMode.GOOGLE_ACCOUNT, AntigravityAuthMode.GOOGLE_ENTERPRISE ->
-        "unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL AGY_ADC_AUTH DBUS_SESSION_BUS_ADDRESS CI"
+        "unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL AGY_ADC_AUTH DBUS_SESSION_BUS_ADDRESS CI SSH_CONNECTION SSH_CLIENT SSH_TTY"
     AntigravityAuthMode.GEMINI_API_KEY ->
-        "unset GOOGLE_GEMINI_BASE_URL GOOGLE_API_KEY AGY_ADC_AUTH DBUS_SESSION_BUS_ADDRESS CI"
+        "unset GOOGLE_GEMINI_BASE_URL GOOGLE_API_KEY AGY_ADC_AUTH DBUS_SESSION_BUS_ADDRESS CI SSH_CONNECTION SSH_CLIENT SSH_TTY"
     AntigravityAuthMode.GEMINI_RELAY ->
-        "unset GOOGLE_API_KEY AGY_ADC_AUTH DBUS_SESSION_BUS_ADDRESS CI"
+        "unset GOOGLE_API_KEY AGY_ADC_AUTH DBUS_SESSION_BUS_ADDRESS CI SSH_CONNECTION SSH_CLIENT SSH_TTY"
 }
 
 internal val ANTIGRAVITY_API_AUTH_ENV_KEYS: Set<String> = setOf(

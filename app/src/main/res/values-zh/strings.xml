@@ -1706,9 +1706,10 @@
   <string name="antigravity_login_no_browser">没能拉起外部浏览器，请先安装浏览器应用，或改用验证码登录。</string>
   <string name="antigravity_login_switch_code">回调打不开？改用验证码登录</string>
   <string name="antigravity_login_reopen">再打开浏览器</string>
-  <string name="antigravity_login_code_hint">在浏览器完成 Google 授权后，复制页面显示的一次性验证码粘贴到下方提交。</string>
+  <string name="antigravity_login_code_hint">在浏览器完成 Google 授权后，复制页面显示的一次性验证码（或跳转后的完整链接）粘贴到下方提交。</string>
   <string name="antigravity_login_code_label">授权验证码</string>
-  <string name="antigravity_login_code_placeholder">粘贴验证码</string>
+  <string name="antigravity_login_code_placeholder">粘贴验证码或完整回调链接</string>
+  <string name="antigravity_login_code_paste">从剪贴板粘贴</string>
   <string name="antigravity_login_code_submit">提交</string>
   <string name="antigravity_login_verifying">正在向 Antigravity 确认登录状态…</string>
   <string name="antigravity_login_done">Antigravity 登录成功。</string>

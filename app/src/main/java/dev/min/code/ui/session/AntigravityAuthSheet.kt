@@ -1,5 +1,6 @@
 package dev.min.code.ui.session
 
+import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,12 +68,12 @@ fun AntigravityAuthSheet(
     val state by auth.login.collectAsStateWithLifecycle()
     val inProgress by auth.active.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var enterprise by remember { mutableStateOf(initialEnterprise) }
+    var enterprise by rememberSaveable { mutableStateOf(initialEnterprise) }
     var askCancel by remember { mutableStateOf(false) }
     var noBrowser by remember { mutableStateOf(false) }
-    var authCode by remember { mutableStateOf("") }
-    var started by remember { mutableStateOf(false) }
-    var lastOpenedUrl by remember { mutableStateOf<String?>(null) }
+    var authCode by rememberSaveable { mutableStateOf("") }
+    var started by rememberSaveable { mutableStateOf(false) }
+    var lastOpenedUrl by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun finish() {
         auth.acknowledge()
@@ -83,8 +85,11 @@ fun AntigravityAuthSheet(
     }
 
     LaunchedEffect(Unit) {
-        auth.acknowledge()
-        auth.startBrowserLogin(enterprise = enterprise)
+        // 切到外部浏览器返回、或 Activity 重建时若登录仍在进行中（含等待粘贴验证码），绝不中断并重开
+        if (!auth.active.value) {
+            auth.acknowledge()
+            auth.startBrowserLogin(enterprise = enterprise)
+        }
     }
 
     LaunchedEffect(state) {
@@ -209,19 +214,40 @@ fun AntigravityAuthSheet(
                                 onValueChange = { authCode = it },
                                 label = stringResource(R.string.antigravity_login_code_label),
                                 placeholder = stringResource(R.string.antigravity_login_code_placeholder),
-                                singleLine = true,
+                                singleLine = false,
+                                maxLines = 3,
                                 monospace = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                InkTextButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        val clip = cm?.primaryClip
+                                            ?.takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)
+                                            ?.coerceToText(context)
+                                            ?.toString()
+                                            ?.trim()
+                                        if (!clip.isNullOrEmpty()) authCode = clip
+                                    },
+                                    enabled = !s.submitting,
+                                ) {
+                                    Text(stringResource(R.string.antigravity_login_code_paste))
+                                }
+                                InkTextButton(
+                                    onClick = { noBrowser = !context.openInExternalBrowser(s.url) },
+                                ) {
+                                    Text(stringResource(R.string.antigravity_login_reopen))
+                                }
+                            }
                             ActionRow {
                                 InkButton(onClick = ::close, tone = InkButtonTone.Paper) {
                                     Text(stringResource(R.string.common_cancel))
-                                }
-                                InkButton(
-                                    onClick = { noBrowser = !context.openInExternalBrowser(s.url) },
-                                    tone = InkButtonTone.Paper,
-                                ) {
-                                    Text(stringResource(R.string.antigravity_login_reopen))
                                 }
                                 InkButton(
                                     onClick = { auth.submitAuthCode(authCode) },

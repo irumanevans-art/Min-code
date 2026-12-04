@@ -1712,9 +1712,10 @@
   <string name="antigravity_login_no_browser">Could not open an external browser. Install a browser app or switch to code sign-in.</string>
   <string name="antigravity_login_switch_code">Callback blocked? Sign in with verification code</string>
   <string name="antigravity_login_reopen">Open browser again</string>
-  <string name="antigravity_login_code_hint">Complete Google sign-in in the browser, then copy the authorization code shown on the page and paste it below.</string>
+  <string name="antigravity_login_code_hint">Complete Google sign-in in the browser, then copy the authorization code (or full callback URL) shown on the page and paste it below.</string>
   <string name="antigravity_login_code_label">Authorization code</string>
-  <string name="antigravity_login_code_placeholder">Paste code here</string>
+  <string name="antigravity_login_code_placeholder">Paste authorization code or callback URL</string>
+  <string name="antigravity_login_code_paste">Paste from clipboard</string>
   <string name="antigravity_login_code_submit">Submit</string>
   <string name="antigravity_login_verifying">Confirming sign-in with Antigravity…</string>
   <string name="antigravity_login_done">Signed in to Antigravity.</string>
