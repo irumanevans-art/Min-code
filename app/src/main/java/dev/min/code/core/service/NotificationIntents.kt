@@ -39,24 +39,29 @@ internal const val MIN_INTERACTION_ID_BASE = 7_000_000
 internal const val MIN_DONE_ID_BASE = 8_000_000
 internal const val CODEX_INTERACTION_ID_BASE = 10_000_000
 internal const val CODEX_DONE_ID_BASE = 11_000_000
+internal const val ANTIGRAVITY_INTERACTION_ID_BASE = 12_000_000
+internal const val ANTIGRAVITY_DONE_ID_BASE = 13_000_000
 private const val NOTIFICATION_ID_MASK = 0x7FFFF
 
 internal fun interactionNotificationId(ref: SessionRef): Int = when (ref.engine) {
     EngineKind.ClaudeCode -> CC_INTERACTION_ID_BASE + (stableKeyInt(ref.id) and NOTIFICATION_ID_MASK)
     EngineKind.Codex -> CODEX_INTERACTION_ID_BASE + (stableKeyInt(ref.storageKey) and NOTIFICATION_ID_MASK)
     EngineKind.MinAgent -> MIN_INTERACTION_ID_BASE + (stableKeyInt(ref.storageKey) and NOTIFICATION_ID_MASK)
+    EngineKind.Antigravity -> ANTIGRAVITY_INTERACTION_ID_BASE + (stableKeyInt(ref.storageKey) and NOTIFICATION_ID_MASK)
 }
 
 internal fun sessionDoneNotificationId(ref: SessionRef): Int = when (ref.engine) {
     EngineKind.ClaudeCode -> CC_DONE_ID_BASE + (stableKeyInt(ref.id) and NOTIFICATION_ID_MASK)
     EngineKind.Codex -> CODEX_DONE_ID_BASE + (stableKeyInt(ref.storageKey) and NOTIFICATION_ID_MASK)
     EngineKind.MinAgent -> MIN_DONE_ID_BASE + (stableKeyInt(ref.storageKey) and NOTIFICATION_ID_MASK)
+    EngineKind.Antigravity -> ANTIGRAVITY_DONE_ID_BASE + (stableKeyInt(ref.storageKey) and NOTIFICATION_ID_MASK)
 }
 
 internal fun Context.engineName(kind: EngineKind): String = getString(when (kind) {
     EngineKind.ClaudeCode -> R.string.session_engine_claude
     EngineKind.Codex -> R.string.session_engine_codex
     EngineKind.MinAgent -> R.string.session_engine_min
+    EngineKind.Antigravity -> R.string.session_engine_antigravity
 })
 
 /*

@@ -25,6 +25,8 @@ class NotificationIdsTest {
         "min-done" to MIN_DONE_ID_BASE,
         "codex-interaction" to CODEX_INTERACTION_ID_BASE,
         "codex-done" to CODEX_DONE_ID_BASE,
+        "antigravity-interaction" to ANTIGRAVITY_INTERACTION_ID_BASE,
+        "antigravity-done" to ANTIGRAVITY_DONE_ID_BASE,
         // SessionActionReceiver 的「操作已过期」轻提示 / 定时任务通知（9_000_000 起，同款 19 位）
         "stale-and-cron" to 9_000_000,
     )
@@ -85,11 +87,14 @@ class NotificationIdsTest {
         val cc = SessionRef(EngineKind.ClaudeCode, "abc")
         val min = SessionRef(EngineKind.MinAgent, "s_1")
         val codex = SessionRef(EngineKind.Codex, "th-1")
+        val agy = SessionRef(EngineKind.Antigravity, "agy-1")
         assertEquals(CC_INTERACTION_ID_BASE + (stableKeyInt("abc") and 0x7FFFF), interactionNotificationId(cc))
         assertEquals(CC_DONE_ID_BASE + (stableKeyInt("abc") and 0x7FFFF), sessionDoneNotificationId(cc))
         assertEquals(MIN_INTERACTION_ID_BASE + (stableKeyInt(min.storageKey) and 0x7FFFF), interactionNotificationId(min))
         assertEquals(MIN_DONE_ID_BASE + (stableKeyInt(min.storageKey) and 0x7FFFF), sessionDoneNotificationId(min))
         assertEquals(CODEX_INTERACTION_ID_BASE + (stableKeyInt(codex.storageKey) and 0x7FFFF), interactionNotificationId(codex))
         assertEquals(CODEX_DONE_ID_BASE + (stableKeyInt(codex.storageKey) and 0x7FFFF), sessionDoneNotificationId(codex))
+        assertEquals(ANTIGRAVITY_INTERACTION_ID_BASE + (stableKeyInt(agy.storageKey) and 0x7FFFF), interactionNotificationId(agy))
+        assertEquals(ANTIGRAVITY_DONE_ID_BASE + (stableKeyInt(agy.storageKey) and 0x7FFFF), sessionDoneNotificationId(agy))
     }
 }

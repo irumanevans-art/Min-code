@@ -306,14 +306,21 @@ class ApiProfileTest {
         assertTrue(isUnreadableCipher("{broken", parses = { false }) { it })
     }
 
-    /** 三张表各自的解析器：用真实形状钉死，别在改 schema 时静默放行或误挡 */
+    /** 全部加密表的解析器：按各自真实形状钉死，别在改 schema 时静默放行或误挡 */
     @Test
-    fun `every cipher table accepts a well formed list and rejects garbage`() {
-        for (table in CIPHER_TABLES.values) {
-            assertTrue(table.parses("[]"))
-            assertTrue(table.parses("""[{"id":"a"}]"""))
+    fun `every cipher table accepts a well formed payload and rejects garbage`() {
+        for ((key, table) in CIPHER_TABLES) {
             assertFalse(table.parses("{broken"))
-            assertFalse(table.parses("""{"id":"a"}"""))
+            if (key == KEY_ANTIGRAVITY_CONFIG) {
+                assertTrue(table.parses("{}"))
+                assertTrue(table.parses("""{"authMode":"GOOGLE_ACCOUNT"}"""))
+                assertFalse(table.parses("[]"))
+                assertFalse(table.parses("""{"authMode":"FROM_THE_FUTURE"}"""))
+            } else {
+                assertTrue(table.parses("[]"))
+                assertTrue(table.parses("""[{"id":"a"}]"""))
+                assertFalse(table.parses("""{"id":"a"}"""))
+            }
         }
     }
 

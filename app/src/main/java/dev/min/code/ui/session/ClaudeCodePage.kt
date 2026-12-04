@@ -242,9 +242,17 @@ fun ClaudeCodePage(
     val codexStatus by vm.codexStatus.collectAsStateWithLifecycle()
     val codexProfile by vm.codexProfile.collectAsStateWithLifecycle()
     val codexProfiles by vm.codexProfiles.collectAsStateWithLifecycle()
-    // 上次用的是 Codex：开始面板一出来就读它的安装 / 登录状态（选中它那一刻读的在 rememberStartEngine）
-    LaunchedEffect(startEngine) { if (startEngine == EngineKind.Codex) vm.refreshCodex() }
+    val antigravityStatus by vm.antigravityStatus.collectAsStateWithLifecycle()
+    val antigravityConfig by vm.antigravityConfig.collectAsStateWithLifecycle()
+    // 上次用的是 Codex / Antigravity：开始面板一出来就读它的安装 / 登录状态（选中它那一刻读的在 rememberStartEngine）
+    LaunchedEffect(startEngine) {
+        if (startEngine == EngineKind.Codex) vm.refreshCodex()
+        if (startEngine == EngineKind.Antigravity) vm.refreshAntigravity()
+    }
     var showCodexConnection by rememberSaveable { mutableStateOf(false) }
+    var showAntigravityConnection by rememberSaveable { mutableStateOf(false) }
+    var showAntigravityLogin by rememberSaveable { mutableStateOf(false) }
+    var antigravityLoginEnterprise by rememberSaveable { mutableStateOf(false) }
     // 环境状态读完就重扫磁盘会话：原来 refresh() 末尾直接调 refreshSessions()，拆成两个 VM 后由页面转发
     LaunchedEffect(maintenanceVm, listVm) {
         maintenanceVm.sessionsStale.collect { listVm.refreshSessions() }
@@ -549,6 +557,16 @@ fun ClaudeCodePage(
                                     onOpenTerminal = { navController.navigate(Screen.Terminal) },
                                     onOpenConnection = { showCodexConnection = true },
                                 ),
+                                antigravity = AntigravityStart(
+                                    status = antigravityStatus,
+                                    config = antigravityConfig,
+                                    onInstall = vm::installAntigravity,
+                                    onOpenLogin = { enterprise ->
+                                        antigravityLoginEnterprise = enterprise
+                                        showAntigravityLogin = true
+                                    },
+                                    onOpenConnection = { showAntigravityConnection = true },
+                                ),
                             ),
                         )
                     }
@@ -576,6 +594,30 @@ fun ClaudeCodePage(
                 navController.navigate(Screen.Providers)
             },
             onDismiss = { showCodexConnection = false },
+        )
+    }
+    if (showAntigravityLogin) {
+        AntigravityAuthSheet(
+            initialEnterprise = antigravityLoginEnterprise,
+            onDismiss = {
+                showAntigravityLogin = false
+                vm.refreshAntigravity()
+            },
+        )
+    }
+    if (showAntigravityConnection) {
+        AntigravityConnectionSheet(
+            config = antigravityConfig,
+            onSave = {
+                vm.saveAntigravityConfig(it)
+                showAntigravityConnection = false
+            },
+            onSignInGoogle = { enterprise ->
+                showAntigravityConnection = false
+                antigravityLoginEnterprise = enterprise
+                showAntigravityLogin = true
+            },
+            onDismiss = { showAntigravityConnection = false },
         )
     }
     // 信任卡 / MCP 批准卡 / 登录确认：谁排在前面见 SessionExtrasOverlays

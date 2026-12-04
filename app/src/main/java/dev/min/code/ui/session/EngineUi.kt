@@ -7,6 +7,7 @@ import dev.min.code.core.engine.ConfigFiles
 import dev.min.code.core.engine.EngineCapabilities
 import dev.min.code.core.engine.EngineKind
 import dev.min.code.core.engine.SessionRef
+import dev.min.code.core.antigravity.AntigravityPermissionMode
 import dev.min.code.core.codex.CodexPermissionPreset
 import dev.min.code.core.engine.claude.ClaudeStateMapper
 import dev.min.code.core.claudecode.ClaudeCodeModelCatalog
@@ -45,6 +46,7 @@ internal object EngineUi {
      */
     fun contextLimit(kind: EngineKind, reported: Int?, model: String?): Int = when (kind) {
         EngineKind.MinAgent -> reported?.takeIf { it > 0 } ?: ClaudeCodeModelCatalog.effectiveContextLimit(null, model)
+        EngineKind.Antigravity -> reported?.takeIf { it > 0 } ?: ANTIGRAVITY_DEFAULT_CONTEXT_LIMIT
         EngineKind.ClaudeCode, EngineKind.Codex -> ClaudeCodeModelCatalog.effectiveContextLimit(reported, model)
     }
 
@@ -53,15 +55,16 @@ internal object EngineUi {
     fun tag(kind: EngineKind): Int? = when (kind) {
         EngineKind.MinAgent -> R.string.engine_min
         EngineKind.Codex -> R.string.engine_codex
+        EngineKind.Antigravity -> R.string.engine_antigravity
         EngineKind.ClaudeCode -> null
     }
 
     /**
      * 抽屉里这一行是不是「当前打开的那个」。CC 一行的 `isActive` 来自旧注册表（它不知道页面现在显示的是谁），
-     * 所以页面显示别家会话时它不算；Min / Codex 的行没有这个字段，直接比 [shown]。
+     * 所以页面显示别家会话时它不算；Min / Codex / Antigravity 的行没有这个字段，直接比 [shown]。
      */
     fun isEntryActive(ref: SessionRef, legacyActive: Boolean, shown: SessionRef): Boolean = when (ref.engine) {
-        EngineKind.MinAgent, EngineKind.Codex -> ref == shown
+        EngineKind.MinAgent, EngineKind.Codex, EngineKind.Antigravity -> ref == shown
         EngineKind.ClaudeCode -> legacyActive && shown.engine == EngineKind.ClaudeCode
     }
 
@@ -80,6 +83,7 @@ internal object EngineUi {
     @StringRes
     fun modeLabelRes(kind: EngineKind, modeId: String): Int? = when (kind) {
         EngineKind.Codex -> CodexPermissionPreset.entries.firstOrNull { it.id == modeId }?.let(::codexPresetLabel)
+        EngineKind.Antigravity -> AntigravityPermissionMode.fromWire(modeId)?.let(::antigravityModeLabel)
         EngineKind.ClaudeCode, EngineKind.MinAgent -> null
     }
 
@@ -87,13 +91,14 @@ internal object EngineUi {
     @StringRes
     fun modeDescRes(kind: EngineKind, modeId: String): Int? = when (kind) {
         EngineKind.Codex -> CodexPermissionPreset.entries.firstOrNull { it.id == modeId }?.let(::codexPresetDesc)
+        EngineKind.Antigravity -> AntigravityPermissionMode.fromWire(modeId)?.let(::antigravityModeDesc)
         EngineKind.ClaudeCode, EngineKind.MinAgent -> null
     }
 
     /** 会话设置面板用哪一张 */
     fun settingsSheet(kind: EngineKind): SettingsSheetKind = when (kind) {
         EngineKind.Codex -> SettingsSheetKind.Codex
-        EngineKind.ClaudeCode, EngineKind.MinAgent -> SettingsSheetKind.Generic
+        EngineKind.ClaudeCode, EngineKind.MinAgent, EngineKind.Antigravity -> SettingsSheetKind.Generic
     }
 
     /** 设置面板里有哪些分区、各用哪种画法（通用那张面板用） */
@@ -102,15 +107,15 @@ internal object EngineUi {
         return SettingsLayout(
             modelPicker = when (kind) {
                 EngineKind.MinAgent -> ModelPickerStyle.Providers
-                EngineKind.ClaudeCode, EngineKind.Codex -> ModelPickerStyle.Cli
+                EngineKind.ClaudeCode, EngineKind.Codex, EngineKind.Antigravity -> ModelPickerStyle.Cli
             },
             // CC 的强度分区永远在（它还要在里面说「这个模型不支持」「换了要重启」）；其余引擎没有档位就整段隐藏
             effort = session.settings.efforts.isNotEmpty() || !capabilities.effortHotSwap,
             effortRestartNote = settings.effortNeedsRestart,
-            // 「默认」是谁决定的：CC 是它的 CLI，其余引擎没有 CLI——Min 不传强度参数，由模型自己的默认来
+            // 「默认」是谁决定的：CC 是它的 CLI，其余引擎没有 CLI——Min / Antigravity 按模型自己的默认来
             effortDefaultLabel = when (kind) {
                 EngineKind.ClaudeCode -> R.string.session_effort_default
-                EngineKind.MinAgent, EngineKind.Codex -> R.string.session_effort_default_model
+                EngineKind.MinAgent, EngineKind.Codex, EngineKind.Antigravity -> R.string.session_effort_default_model
             },
             ultracode = settings.extra(ClaudeStateMapper.OPTION_ULTRACODE) != null,
             cache = settings.extra(ClaudeStateMapper.OPTION_CACHE_TTL) != null,
@@ -118,7 +123,7 @@ internal object EngineUi {
             commands = session.slashCommands.isNotEmpty(),
             usage = when (kind) {
                 EngineKind.MinAgent -> true
-                EngineKind.ClaudeCode, EngineKind.Codex -> false
+                EngineKind.ClaudeCode, EngineKind.Codex, EngineKind.Antigravity -> false
             },
             mcp = capabilities.mcpServers,
             trust = capabilities.workspaceTrust,
@@ -181,6 +186,24 @@ private fun codexPresetDesc(preset: CodexPermissionPreset): Int = when (preset) 
     CodexPermissionPreset.READ_ONLY -> R.string.codex_permission_read_only_desc
     CodexPermissionPreset.AUTO -> R.string.codex_permission_auto_desc
     CodexPermissionPreset.FULL_ACCESS -> R.string.codex_permission_full_access_desc
+}
+
+private const val ANTIGRAVITY_DEFAULT_CONTEXT_LIMIT = 1_048_576
+
+@StringRes
+private fun antigravityModeLabel(mode: AntigravityPermissionMode): Int = when (mode) {
+    AntigravityPermissionMode.DEFAULT -> R.string.antigravity_mode_default
+    AntigravityPermissionMode.ACCEPT_EDITS -> R.string.antigravity_mode_accept_edits
+    AntigravityPermissionMode.AUTO -> R.string.antigravity_mode_auto
+    AntigravityPermissionMode.PLAN -> R.string.antigravity_mode_plan
+}
+
+@StringRes
+private fun antigravityModeDesc(mode: AntigravityPermissionMode): Int = when (mode) {
+    AntigravityPermissionMode.DEFAULT -> R.string.antigravity_mode_default_desc
+    AntigravityPermissionMode.ACCEPT_EDITS -> R.string.antigravity_mode_accept_edits_desc
+    AntigravityPermissionMode.AUTO -> R.string.antigravity_mode_auto_desc
+    AntigravityPermissionMode.PLAN -> R.string.antigravity_mode_plan_desc
 }
 
 /**

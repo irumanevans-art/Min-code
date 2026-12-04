@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.min.code.AppScope
 import dev.min.code.BuildConfig
+import dev.min.code.core.antigravity.AntigravityAuth
+import dev.min.code.core.antigravity.AntigravityConfig
+import dev.min.code.core.antigravity.AntigravityRuntime
 import dev.min.code.core.claudecode.ClaudeSubscription
 import dev.min.code.core.device.AgentDisplaySession
 import dev.min.code.core.settings.AppLanguage
@@ -30,6 +33,8 @@ class SettingsVM(
     private val appScope: AppScope,
     private val subscription: ClaudeSubscription,
     private val minEngine: dev.min.code.core.engine.min.MinAgentEngine,
+    private val antigravityRuntime: AntigravityRuntime,
+    private val antigravityAuth: AntigravityAuth,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> = store.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
@@ -111,6 +116,40 @@ class SettingsVM(
      */
     fun logoutClaudeSubscription(onSignedOut: () -> Unit) = runClaudeAuth {
         if (subscription.logout()) onSignedOut() else _claudeLogoutFailed.value = true
+    }
+
+    val antigravityStatus: StateFlow<AntigravityRuntime.Status> = antigravityRuntime.status
+
+    private val _antigravityAuthBusy = MutableStateFlow(false)
+    val antigravityAuthBusy: StateFlow<Boolean> = _antigravityAuthBusy.asStateFlow()
+
+    private val _antigravityLogoutFailed = MutableStateFlow(false)
+    val antigravityLogoutFailed: StateFlow<Boolean> = _antigravityLogoutFailed.asStateFlow()
+
+    fun refreshAntigravity() = viewModelScope.launch { antigravityRuntime.refresh() }
+
+    fun installAntigravity(forceUpdate: Boolean = false) = appScope.launch { antigravityRuntime.install(forceUpdate) }
+
+    fun saveAntigravityConfig(config: AntigravityConfig) = viewModelScope.launch {
+        store.updateAntigravity { config }
+        antigravityRuntime.refresh()
+    }
+
+    fun dismissAntigravityLogoutFailed() {
+        _antigravityLogoutFailed.value = false
+    }
+
+    fun logoutAntigravity(onSignedOut: () -> Unit) {
+        if (_antigravityAuthBusy.value) return
+        _antigravityAuthBusy.value = true
+        _antigravityLogoutFailed.value = false
+        appScope.launch {
+            try {
+                if (antigravityAuth.logout()) onSignedOut() else _antigravityLogoutFailed.value = true
+            } finally {
+                _antigravityAuthBusy.value = false
+            }
+        }
     }
 
     private fun runClaudeAuth(block: suspend () -> Unit) {

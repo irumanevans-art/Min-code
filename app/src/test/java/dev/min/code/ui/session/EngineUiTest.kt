@@ -96,11 +96,13 @@ class EngineUiTest {
         assertTrue(EngineUi.dailyCost(EngineKind.ClaudeCode))
         assertFalse(EngineUi.dailyCost(EngineKind.MinAgent))
         assertFalse(EngineUi.dailyCost(EngineKind.Codex))
+        assertFalse(EngineUi.dailyCost(EngineKind.Antigravity))
     }
 
-    @Test fun `Min and Codex rows carry an engine tag in the drawer, Claude Code is the default and carries none`() {
+    @Test fun `Min, Codex and Antigravity rows carry an engine tag in the drawer, Claude Code is the default and carries none`() {
         assertEquals(R.string.engine_min, EngineUi.tag(EngineKind.MinAgent))
         assertEquals(R.string.engine_codex, EngineUi.tag(EngineKind.Codex))
+        assertEquals(R.string.engine_antigravity, EngineUi.tag(EngineKind.Antigravity))
         assertNull(EngineUi.tag(EngineKind.ClaudeCode))
     }
 
@@ -108,6 +110,7 @@ class EngineUiTest {
         assertEquals(SettingsSheetKind.Codex, EngineUi.settingsSheet(EngineKind.Codex))
         assertEquals(SettingsSheetKind.Generic, EngineUi.settingsSheet(EngineKind.ClaudeCode))
         assertEquals(SettingsSheetKind.Generic, EngineUi.settingsSheet(EngineKind.MinAgent))
+        assertEquals(SettingsSheetKind.Generic, EngineUi.settingsSheet(EngineKind.Antigravity))
     }
 
     @Test fun `Codex permission levels are localised by id, the other engines bring their own labels`() {
@@ -140,6 +143,40 @@ class EngineUiTest {
         val withCodex = StartEngines(minVisible = false, availability = emptyMap(), minChoices = null, initial = EngineKind.ClaudeCode, onChoose = {}, codex = codex)
         assertEquals(listOf(EngineKind.ClaudeCode, EngineKind.Codex), withCodex.segments)
         assertEquals(listOf(EngineKind.ClaudeCode, EngineKind.Codex, EngineKind.MinAgent), withCodex.copy(minVisible = true).segments)
+    }
+
+    @Test fun `Antigravity modes, context limit, and segment ordering are wired`() {
+        for (mode in dev.min.code.core.antigravity.AntigravityPermissionMode.entries) {
+            assertTrue("Missing label for ${mode.wire}", EngineUi.modeLabelRes(EngineKind.Antigravity, mode.wire) != null)
+            assertTrue("Missing desc for ${mode.wire}", EngineUi.modeDescRes(EngineKind.Antigravity, mode.wire) != null)
+        }
+        assertEquals(R.string.antigravity_mode_default, EngineUi.modeLabelRes(EngineKind.Antigravity, "default"))
+        assertEquals(R.string.antigravity_mode_accept_edits, EngineUi.modeLabelRes(EngineKind.Antigravity, "accept-edits"))
+        assertEquals(R.string.antigravity_mode_auto, EngineUi.modeLabelRes(EngineKind.Antigravity, "auto"))
+        assertEquals(R.string.antigravity_mode_plan, EngineUi.modeLabelRes(EngineKind.Antigravity, "plan"))
+        assertEquals(1_048_576, EngineUi.contextLimit(EngineKind.Antigravity, null, "gemini-2.5-pro"))
+        assertEquals(500_000, EngineUi.contextLimit(EngineKind.Antigravity, 500_000, "gemini-2.5-pro"))
+        val agy = AntigravityStart(
+            status = dev.min.code.core.antigravity.AntigravityRuntime.Status(),
+            config = dev.min.code.core.antigravity.AntigravityConfig(),
+            onInstall = {},
+            onOpenLogin = {},
+            onOpenConnection = {},
+        )
+        val codex = CodexStart(dev.min.code.core.codex.CodexRuntime.Status(), {}, {}, {})
+        val full = StartEngines(
+            minVisible = true,
+            availability = emptyMap(),
+            minChoices = null,
+            initial = EngineKind.ClaudeCode,
+            onChoose = {},
+            codex = codex,
+            antigravity = agy,
+        )
+        assertEquals(
+            listOf(EngineKind.ClaudeCode, EngineKind.Codex, EngineKind.Antigravity, EngineKind.MinAgent),
+            full.segments,
+        )
     }
 
     @Test fun `tap-to-take-back on queued messages is offered where the adapter can really withdraw`() {

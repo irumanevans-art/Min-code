@@ -670,6 +670,8 @@ private fun ConnectionSettings(vm: SettingsVM, settings: AppSettings) {
     val onSubscription = settings.claudeAuth == ClaudeAuthMode.SUBSCRIPTION
     ClaudeAuthSettings(vm, settings)
     InkDivider(Modifier.padding(vertical = 4.dp), brush = true)
+    AntigravityAuthSettings(vm, settings)
+    InkDivider(Modifier.padding(vertical = 4.dp), brush = true)
     val providerName = settings.activeProfile?.displayName()
     SettingRow(
         title = stringResource(R.string.providers_title),

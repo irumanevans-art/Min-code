@@ -32,6 +32,7 @@ import dev.min.code.R
 import dev.min.code.core.engine.AgentSessionRegistry
 import dev.min.code.core.engine.CloseReason
 import dev.min.code.core.engine.LiveSessionSummary
+import dev.min.code.core.antigravity.AntigravityAuth
 import dev.min.code.core.claudecode.ClaudeSubscription
 import dev.min.code.core.crash.CrashRecorder
 import org.koin.android.ext.android.inject
@@ -159,8 +160,9 @@ class ClaudeCodeForegroundService : Service() {
     private val registry: AgentSessionRegistry by inject()
     private val localServices: LocalServiceRegistry by inject()
 
-    /** 订阅登录期间人在浏览器里、App 在后台，proot 里等回调的 CLI 不能被冻住，见 [ClaudeSubscription] */
+    /** 订阅登录期间人在浏览器里、App 在后台，proot 里等回调的 CLI 不能被冻住，见 [ClaudeSubscription] / [AntigravityAuth] */
     private val subscription: ClaudeSubscription by inject()
+    private val antigravityAuth: AntigravityAuth by inject()
     private val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
             // 没有会话状态可置，记日志 + 落盘就够了；不装的话 SupervisorJob 会把异常崩到 App
@@ -189,6 +191,7 @@ class ClaudeCodeForegroundService : Service() {
             localServices.stopAll(LocalServiceStopReason.StopAll)
             // Codex 的 app-server 也在注册表里（CodexEngine），closeAll 已一并关掉。
             subscription.cancelLogin()
+            antigravityAuth.cancelLogin()
             releaseLocks()
             observeRegistry()
             return START_NOT_STICKY
@@ -218,8 +221,9 @@ class ClaudeCodeForegroundService : Service() {
                 registry.live,
                 localServices.services,
                 subscription.active,
-            ) { sessions, services, loggingIn ->
-                Observed(sessions, services, loggingIn)
+                antigravityAuth.active,
+            ) { sessions, services, claudeLogin, agyLogin ->
+                Observed(sessions, services, claudeLogin || agyLogin)
             }.collectLatest { (sessions, services, loggingIn) ->
                 val live = sessions.filter { it.keepAlive }
                 val runningServices = services.filter {
@@ -282,7 +286,7 @@ class ClaudeCodeForegroundService : Service() {
         val svc = localServices.services.value.count {
             it.status == LocalServiceStatus.Running || it.status == LocalServiceStatus.Starting
         }
-        return buildNotification(live, svc, subscription.active.value)
+        return buildNotification(live, svc, subscription.active.value || antigravityAuth.active.value)
     }
 
     /** 服务盯着的三样东西。解构用 */

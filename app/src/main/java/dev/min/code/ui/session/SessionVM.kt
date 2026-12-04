@@ -22,6 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import dev.min.code.R
+import dev.min.code.core.antigravity.AntigravityConfig
+import dev.min.code.core.antigravity.AntigravityRuntime
 import dev.min.code.core.claudecode.ClaudeCodeCostLedger
 import dev.min.code.core.claudecode.ClaudeCodeManager
 import dev.min.code.core.claudecode.ClaudeCodePermissionMode
@@ -110,6 +112,8 @@ class SessionVM(
     private val codexRuntime: CodexRuntime,
     /** 旧 Codex 页的输入框草稿盘：只在启动时一次性迁进 [drafts]，之后不再写 */
     private val oldCodexDrafts: CodexDraftStore,
+    /** Antigravity 的安装 / 登录状态与连接配置 */
+    private val antigravityRuntime: AntigravityRuntime,
 ) : ViewModel() {
     /** Min 实验开关。关着时 Min 的会话不显示（引擎已被停下、会话文件还在，见 [dev.min.code.core.settings.AppSettings.minAgentEnabled]） */
     val minEnabled: StateFlow<Boolean> = settingsStore.settings.map { it.minAgentEnabled }
@@ -143,6 +147,12 @@ class SessionVM(
     /** Codex 的安装 / 登录状态（开始面板的 Codex 一栏读它） */
     val codexStatus: StateFlow<CodexRuntime.Status> = codexRuntime.status
 
+    /** Antigravity 的安装 / 登录状态与当前连接配置（开始面板的 Antigravity 一栏读它） */
+    val antigravityStatus: StateFlow<AntigravityRuntime.Status> = antigravityRuntime.status
+    val antigravityConfig: StateFlow<AntigravityConfig> = settingsStore.settings
+        .map { it.antigravity }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AntigravityConfig())
+
     /** Codex 的全部连接配置与当前选中的那条（连接方式面板读它） */
     val codexProfiles: StateFlow<List<CodexProfile>> = settingsStore.settings.map { it.codexProfiles }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -167,8 +177,9 @@ class SessionVM(
 
     fun rememberStartEngine(kind: EngineKind) {
         viewModelScope.launch { settingsStore.setLastStartEngine(kind.name) }
-        // 选中 Codex 时读一次它的安装 / 登录状态（要在 proot 里跑两条命令，不在每次进页面时无谓地跑）
+        // 选中 Codex / Antigravity 时读一次安装 / 登录状态（不在每次进页面时无谓地起 proot 命令）
         if (kind == EngineKind.Codex) refreshCodex()
+        if (kind == EngineKind.Antigravity) refreshAntigravity()
     }
 
     /** 活跃会话所属引擎能做什么：页面按它决定哪些控件出现（设计 §3.8），不按引擎种类写分支 */
@@ -310,6 +321,10 @@ class SessionVM(
             createAgentNow(EngineKind.Codex, StartOptions(cwd = request.cwd, modeId = request.modeId))
             return
         }
+        if (request.engine == EngineKind.Antigravity) {
+            createAgentNow(EngineKind.Antigravity, StartOptions(cwd = request.cwd, modeId = request.modeId))
+            return
+        }
         val base = claudeStartBase()
         create(base.copy(cwd = request.cwd, modeId = if (request.skipPermissions) ClaudeCodePermissionMode.BYPASS.wire else base.modeId))
     }
@@ -325,6 +340,7 @@ class SessionVM(
             EngineKind.MinAgent -> createMin(startOptionsOfActive())
             // Codex 只有一个 app-server：「新会话」就是结束手上这条、另起一条（`/new` 与抽屉的新建都是这个意思）
             EngineKind.Codex -> createAgentNow(EngineKind.Codex, startOptionsOfActive(), endRunning = true)
+            EngineKind.Antigravity -> createAgentNow(EngineKind.Antigravity, startOptionsOfActive())
             EngineKind.ClaudeCode -> create(startOptionsOfActive())
         }
     }
@@ -424,6 +440,14 @@ class SessionVM(
                 modeId = settings.mode.id.takeIf { id -> settings.modes.any { it.id == id } },
                 effortId = settings.effort?.id ?: "",
                 engineOptions = settings.extras.filter { it.key == CodexStateMapper.OPTION_SUMMARY }.associate { it.key to it.value },
+            )
+        }
+        if (current.ref.engine == EngineKind.Antigravity) {
+            return StartOptions(
+                cwd = current.cwd,
+                modelId = settings.model?.id ?: "",
+                modeId = settings.mode.id.takeIf { it.isNotBlank() },
+                effortId = settings.effort?.id ?: "",
             )
         }
         if (current.ref.engine == EngineKind.MinAgent) {
@@ -759,13 +783,30 @@ class SessionVM(
         }
     }
 
+    // --- Antigravity 的安装 / 更新 / 连接方式 ---
+
+    fun refreshAntigravity() {
+        viewModelScope.launch { antigravityRuntime.refresh() }
+    }
+
+    fun installAntigravity(forceUpdate: Boolean = false) {
+        viewModelScope.launch { antigravityRuntime.install(forceUpdate) }
+    }
+
+    fun saveAntigravityConfig(config: AntigravityConfig) {
+        viewModelScope.launch {
+            settingsStore.updateAntigravity { config }
+            antigravityRuntime.refresh()
+        }
+    }
+
     // 不在 onCleared 里杀会话：ClaudeCodeManager 是 Koin single，
     // 会话本就该比页面活得久（切到别的页面、转屏都会重建 VM）。
     // 结束会话由用户在标题栏显式点「停止」。
 
-    /** 这个统一注册表的会话页面显不显示：Min 看实验开关，Codex 没有开关。CC 不在这个注册表里 */
+    /** 这个统一注册表的会话页面显不显示：Min 看实验开关，Codex / Antigravity 没有开关。CC 不在这个注册表里 */
     private fun shownBy(session: AgentSession, minOn: Boolean): Boolean = when (session.ref.engine) {
-        EngineKind.Codex -> true
+        EngineKind.Codex, EngineKind.Antigravity -> true
         EngineKind.MinAgent -> minOn
         EngineKind.ClaudeCode -> false
     }

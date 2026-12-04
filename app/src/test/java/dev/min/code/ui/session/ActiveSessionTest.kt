@@ -72,4 +72,9 @@ class ActiveSessionTest {
         val seen = focusChanges(emptyFlow(), flowOf(SessionRef(EngineKind.Codex, "thread-1"))).toList()
         assertEquals(listOf(Shown.Agents), seen)
     }
+
+    @Test fun `Antigravity refs move the focus to the unified side too`() = runBlocking {
+        val seen = focusChanges(emptyFlow(), flowOf(SessionRef(EngineKind.Antigravity, "agy-1"))).toList()
+        assertEquals(listOf(Shown.Agents), seen)
+    }
 }

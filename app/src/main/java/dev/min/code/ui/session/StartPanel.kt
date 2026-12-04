@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.min.code.R
+import dev.min.code.core.antigravity.AntigravityPermissionMode
 import dev.min.code.core.codex.CodexPermissionPreset
 import dev.min.code.core.engine.AgentSessionState
 import dev.min.code.core.engine.EngineAvailability
@@ -77,12 +78,14 @@ internal data class StartEngines(
     val initial: EngineKind,
     val onChoose: (EngineKind) -> Unit,
     val codex: CodexStart? = null,
+    val antigravity: AntigravityStart? = null,
 ) {
     /** 分段里有几个引擎可选：只有 Claude Code 时整条分段不出现 */
     val segments: List<EngineKind>
         get() = buildList {
             add(EngineKind.ClaudeCode)
             if (codex != null) add(EngineKind.Codex)
+            if (antigravity != null) add(EngineKind.Antigravity)
             if (minVisible) add(EngineKind.MinAgent)
         }
 
@@ -124,10 +127,11 @@ internal fun StartPanel(
     engines: StartEngines = StartEngines.ClaudeOnly,
 ) {
     // 存着的「上次选的」不在这次的分段里（Min 关掉了、没有 Codex）就回到 Claude Code
-    var engine by rememberSaveable(engines.initial, engines.minVisible, engines.codex != null) {
+    var engine by rememberSaveable(engines.initial, engines.minVisible, engines.codex != null, engines.antigravity != null) {
         mutableStateOf(engines.initial.takeIf { it in engines.segments } ?: EngineKind.ClaudeCode)
     }
     var codexPresetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var antigravityModeId by rememberSaveable { mutableStateOf<String?>(null) }
     val minAvailability = engines.availability[EngineKind.MinAgent] ?: EngineAvailability.Ready
     var minProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var minModelId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -164,9 +168,9 @@ internal fun StartPanel(
                 modifier = Modifier
                     .widthIn(max = 480.dp)
                     .fillMaxWidth()
-                    // Min / Codex 一段比 Claude Code 的高得多，会一直长到字标的位置：垫一张近乎不透明的纸，字不压在水纹上
+                    // Min / Codex / Antigravity 一段比 Claude Code 的高得多，会一直长到字标的位置：垫一张近乎不透明的纸，字不压在水纹上
                     .then(
-                        if (engine == EngineKind.MinAgent || engine == EngineKind.Codex) {
+                        if (engine == EngineKind.MinAgent || engine == EngineKind.Codex || engine == EngineKind.Antigravity) {
                             Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
@@ -214,6 +218,23 @@ internal fun StartPanel(
                         onContinue = { recent?.let(onContinue) },
                         onStart = {
                             onStart(StartRequest(engine = EngineKind.Codex, cwd = cwd, modeId = codexPresetId ?: CodexPermissionPreset.AUTO.id))
+                        },
+                    )
+                    return@Column
+                }
+                val agyStart = engines.antigravity
+                if (engine == EngineKind.Antigravity && agyStart != null) {
+                    val recent = sessions.filter { it.engine == EngineKind.Antigravity }.maxByOrNull { it.updatedAt }
+                    val selectedMode = antigravityModeId ?: agyStart.config.mode.ifBlank { AntigravityPermissionMode.DEFAULT.wire }
+                    AntigravityStartSection(
+                        antigravity = agyStart,
+                        errorMessage = session.errorMessage,
+                        modeId = selectedMode,
+                        onMode = { antigravityModeId = it },
+                        recentTitle = recent?.title,
+                        onContinue = { recent?.let(onContinue) },
+                        onStart = {
+                            onStart(StartRequest(engine = EngineKind.Antigravity, cwd = cwd, modeId = selectedMode))
                         },
                     )
                     return@Column
@@ -353,6 +374,7 @@ internal fun StartPanel(
 private fun engineName(kind: EngineKind): String = when (kind) {
     EngineKind.ClaudeCode -> "Claude Code"
     EngineKind.Codex -> "Codex"
+    EngineKind.Antigravity -> "Antigravity"
     EngineKind.MinAgent -> "Min"
 }
 

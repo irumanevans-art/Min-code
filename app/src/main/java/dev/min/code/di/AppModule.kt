@@ -2,9 +2,12 @@ package dev.min.code.di
 
 import dev.min.code.AppScope
 import dev.min.code.BuildConfig
+import dev.min.code.core.antigravity.AntigravityAuth
+import dev.min.code.core.antigravity.AntigravityRuntime
 import dev.min.code.core.engine.AgentEngine
 import dev.min.code.core.engine.AgentSessionRegistry
 import dev.min.code.core.engine.EngineAvailability
+import dev.min.code.core.engine.antigravity.AntigravityEngine
 import dev.min.code.core.engine.claude.ClaudeCodeEngine
 import dev.min.code.core.engine.codex.CodexEngine
 import dev.min.code.core.engine.min.MinAgentEngine
@@ -114,6 +117,23 @@ val appModule = module {
         val runtime: CodexRuntime = get()
         CodexAppServerManager { runtime.launchAppServer() }
     }
+    single {
+        val context: android.content.Context = get()
+        val settings: SettingsStore = get()
+        AntigravityRuntime(
+            workspaceRepository = get(),
+            proot = get<ProotShellRunner>(),
+            settingsStore = settings,
+            bindMounts = { currentBindMounts(context, settings) },
+        )
+    }
+    single {
+        AntigravityAuth(
+            runtime = get(),
+            settingsStore = get(),
+            scope = get<AppScope>(),
+        )
+    }
 
     // 设备操控：server 必须是 single —— 它持有绑定的端口和一次性 token，
     // 每 get 一次新建一个的话，写进 CLI 配置的地址和实际在听的那个就对不上了
@@ -159,6 +179,9 @@ val appModule = module {
     // 复用同一个 store 类，用 qualifier 区分 —— 两个引擎的元数据互不掺杂
     single(named("codex")) {
         ClaudeCodeSessionMetaStore(java.io.File(get<android.content.Context>().filesDir, "codex-session-meta.json"))
+    }
+    single(named("antigravity")) {
+        ClaudeCodeSessionMetaStore(java.io.File(get<android.content.Context>().filesDir, "antigravity-session-meta.json"))
     }
     // Codex 输入框草稿：纯文本一张表，按 threadId 落盘
     single { dev.min.code.core.codex.CodexDraftStore(java.io.File(get<android.content.Context>().filesDir, "codex-drafts.json")) }
@@ -238,6 +261,51 @@ val appModule = module {
         )
     } bind AgentEngine::class
     single {
+        val runtime: AntigravityRuntime = get()
+        val workspace: WorkspaceRepository = get()
+        val settings: SettingsStore = get()
+        val scope: AppScope = get()
+        AntigravityEngine(
+            runtime = runtime,
+            scope = scope,
+            availability = combine(workspace.workspace, runtime.status) { ws, _ ->
+                if (ws.shellStatus == WorkspaceShellStatus.READY.name && runtime.isInstalled()) {
+                    EngineAvailability.Ready
+                } else {
+                    EngineAvailability.NeedsInstall
+                }
+            }.flowOn(Dispatchers.IO).stateIn(scope, SharingStarted.Eagerly, EngineAvailability.NeedsInstall),
+            metaStore = get(named("antigravity")),
+            drafts = get(),
+            searchFiles = { query, limit -> workspace.mentionFiles(query, limit) },
+            saveDefaultModel = { modelId -> settings.updateAntigravity { it.copy(model = modelId) } },
+            runLocalShell = { cwd, command ->
+                val cfg = settings.current().antigravity
+                val guestCwd = dev.min.code.core.claudecode.CwdPath.normalize(cwd)
+                val quotedCwd = ClaudeCodeManager.shellQuote(guestCwd)
+                // 与 UserShell.kt 一致：executeCommand 的 cwd 参数是相对 /workspace 的，guest 绝对路径必须在 guest 内 cd 切换
+                val result = workspace.executeCommand(
+                    id = CLAUDE_CODE_WORKSPACE_ID.toString(),
+                    command = "${dev.min.code.core.antigravity.antigravityUnsetPrefix(cfg.authMode)}; cd -- $quotedCwd && $command",
+                    env = dev.min.code.core.antigravity.antigravityEnv(cfg),
+                )
+                buildString {
+                    if (result.stdout.isNotBlank()) append(result.stdout.trimEnd())
+                    if (result.stderr.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(result.stderr.trimEnd())
+                    }
+                    if (result.exitCode != 0) {
+                        if (isNotEmpty()) append('\n')
+                        append("[exit ${result.exitCode}]")
+                    } else if (isEmpty()) {
+                        append("[exit 0]")
+                    }
+                }
+            },
+        )
+    } bind AgentEngine::class
+    single {
         MinAgentEngine(
             context = get(), settings = get(), workspace = get(), runner = get<ProotShellRunner>(),
             appScope = get<AppScope>(), drafts = get(), meta = get(named("min")),
@@ -286,6 +354,7 @@ val appModule = module {
             registry = get(),
             localServices = get(),
             subscription = get(),
+            antigravityAuth = get(),
         )
     }
 
@@ -298,7 +367,7 @@ val appModule = module {
     // ClaudeCodeVM 按职责拆成了五个，ClaudeCodePage 一次取齐
     viewModelOf(::SessionVM)
     // Min 会话的元数据是 named("min") 那一份（与 Min 引擎读标题的是同一个），viewModelOf 按类型解析取不到它
-    viewModel { SessionListVM(get(), get(), get(), get(), get(), get(named("min")), get(named("codex")), get()) }
+    viewModel { SessionListVM(get(), get(), get(), get(), get(), get(named("min")), get(named("codex")), get(named("antigravity")), get()) }
     viewModelOf(::WorkspaceToolsVM)
     viewModelOf(::MaintenanceVM)
     viewModelOf(::ClaudeConfigVM)

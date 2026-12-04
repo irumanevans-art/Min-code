@@ -223,8 +223,10 @@ internal fun ClaudeCodeSettingsSheet(
             settings.modes.forEach { mode ->
                 val needsConfirm = mode.warning != null && mode.id != settings.mode.id
                 OptionRow(
-                    title = mode.label,
-                    subtitle = ClaudeCodePermissionMode.fromWire(mode.id)?.let { stringResource(it.descRes()) },
+                    title = modeTitle(session.ref.engine, mode),
+                    subtitle = EngineUi.modeDescRes(session.ref.engine, mode.id)?.let { stringResource(it) }
+                        ?: ClaudeCodePermissionMode.fromWire(mode.id)?.let { stringResource(it.descRes()) }
+                        ?: mode.description,
                     selected = mode.id == settings.mode.id,
                     enabled = !settingsBusy,
                     onClick = { if (needsConfirm) confirming = mode.id else actions.onSetPermissionMode(mode.id) },

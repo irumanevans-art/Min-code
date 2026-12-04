@@ -54,6 +54,8 @@ private val KEY_COMPANION_MODEL = stringPreferencesKey("companion_model")
 private val KEY_WEB_SEARCH = stringPreferencesKey("web_search")
 /** 应用内代理：整块 JSON（含账号密码）经 [TokenCipher] 加密，见 [ProxyConfig] */
 private val KEY_PROXY = stringPreferencesKey("proxy")
+/** Antigravity（反重力）认证模式、API Key 与默认模型：整块 JSON 经 [TokenCipher] 加密，并纳入 [CIPHER_TABLES] 写入保护 */
+internal val KEY_ANTIGRAVITY_CONFIG = stringPreferencesKey("antigravity_config")
 /** 遥测（OpenTelemetry 本地等价）：默认关；头部（含令牌）整串加密存放，见 [SettingsStore.setTelemetryHeaders] */
 private val KEY_TELEMETRY_ENABLED = booleanPreferencesKey("telemetry_enabled")
 private val KEY_TELEMETRY_ENDPOINT = stringPreferencesKey("telemetry_endpoint")
@@ -322,6 +324,8 @@ data class AppSettings(
     val webSearch: WebSearchConfig = WebSearchConfig(),
     /** 应用内代理（只代理 Min 自己）。默认关 = 直连，见 [ProxyConfig] */
     val proxy: ProxyConfig = ProxyConfig(),
+    /** Antigravity（反重力 / `agy` CLI）的连接方式与默认模型偏好 */
+    val antigravity: dev.min.code.core.antigravity.AntigravityConfig = dev.min.code.core.antigravity.AntigravityConfig(),
     /** 遥测开关与端点（默认关）。头部不在这里：界面只知道「已设置」，见 [TelemetrySettings] */
     val telemetry: dev.min.code.core.telemetry.TelemetrySettings = dev.min.code.core.telemetry.TelemetrySettings(),
     /**
@@ -583,6 +587,7 @@ class SettingsStore internal constructor(
             ),
             webSearch = decodeWebSearch(cipher, p[KEY_WEB_SEARCH]),
             proxy = decodeProxy(cipher, p[KEY_PROXY]),
+            antigravity = decodeAntigravity(cipher, p[KEY_ANTIGRAVITY_CONFIG]),
             telemetry = dev.min.code.core.telemetry.TelemetrySettings(
                 enabled = p[KEY_TELEMETRY_ENABLED] ?: false,
                 endpoint = p[KEY_TELEMETRY_ENDPOINT].orEmpty(),
@@ -887,6 +892,23 @@ class SettingsStore internal constructor(
         }
     }
 
+    /** 改 Antigravity 连接方式与默认偏好：密文打不开时绝不覆盖或删除原密文（与供应商表同款写入保护） */
+    suspend fun updateAntigravity(
+        transform: (dev.min.code.core.antigravity.AntigravityConfig) -> dev.min.code.core.antigravity.AntigravityConfig,
+    ) {
+        store.edit { p ->
+            if (isTableUnreadable(cipher, p, KEY_ANTIGRAVITY_CONFIG)) return@edit
+            val next = transform(decodeAntigravity(cipher, p[KEY_ANTIGRAVITY_CONFIG]))
+            if (next == dev.min.code.core.antigravity.AntigravityConfig()) {
+                p.remove(KEY_ANTIGRAVITY_CONFIG)
+            } else {
+                p[KEY_ANTIGRAVITY_CONFIG] = cipher.encrypt(
+                    dev.min.code.core.antigravity.encodeAntigravityConfigJson(next),
+                )
+            }
+        }
+    }
+
     suspend fun setCronEnabled(enabled: Boolean) =
         store.edit { it[KEY_CRON_ENABLED] = enabled }
 
@@ -1164,6 +1186,12 @@ private fun decodeWebSearch(cipher: CredentialCipher, raw: String?): WebSearchCo
 private fun decodeProxy(cipher: CredentialCipher, raw: String?): ProxyConfig =
     decodeProxyJson(cipher.decrypt(raw.orEmpty()).orEmpty())
 
+private fun decodeAntigravity(
+    cipher: CredentialCipher,
+    raw: String?,
+): dev.min.code.core.antigravity.AntigravityConfig =
+    dev.min.code.core.antigravity.decodeAntigravityConfigJson(cipher.decrypt(raw.orEmpty()).orEmpty())
+
 internal fun decodeProfiles(cipher: CredentialCipher, raw: String?): List<ApiProfile> =
     decodeProfilesJson(cipher.decrypt(raw.orEmpty()).orEmpty())
         // 读的时候剥掉末尾 /v1：升级前存进去的「OpenAI 抄来的地址」不必等用户重存一次才好用
@@ -1219,6 +1247,7 @@ internal val CIPHER_TABLES: Map<Preferences.Key<String>, CipherTable> = mapOf(
     KEY_PROFILES to CipherTable(KEY_ACTIVE_PROFILE) { decodesAs<List<ApiProfile>>(it) },
     KEY_CODEX_PROFILES to CipherTable(KEY_CODEX_ACTIVE) { decodesAs<List<CodexProfile>>(it) },
     KEY_UNIFIED_PROFILES to CipherTable(null) { decodesAs<List<UnifiedProfile>>(it) },
+    KEY_ANTIGRAVITY_CONFIG to CipherTable(null) { decodesAs<dev.min.code.core.antigravity.AntigravityConfig>(it) },
 )
 
 private fun isTableUnreadable(cipher: CredentialCipher, p: Preferences, table: Preferences.Key<String>): Boolean =

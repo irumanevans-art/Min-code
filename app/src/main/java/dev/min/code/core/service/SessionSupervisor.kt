@@ -30,6 +30,7 @@ import dev.min.code.core.engine.SupervisorEvent
 import dev.min.code.core.engine.TurnEnd
 import dev.min.code.core.engine.supervisorDiff
 import dev.min.code.CLAUDE_CODE_ALERT_NOTIFICATION_CHANNEL_ID
+import dev.min.code.core.antigravity.AntigravityAuth
 import dev.min.code.core.claudecode.ClaudeCodeManager
 import dev.min.code.core.claudecode.ClaudeCodeSessionRegistry
 import dev.min.code.core.claudecode.ClaudeSubscription
@@ -67,6 +68,7 @@ class SessionSupervisor(
     private val registry: AgentSessionRegistry,
     private val localServices: LocalServiceRegistry,
     private val subscription: ClaudeSubscription,
+    private val antigravityAuth: AntigravityAuth,
 ) {
     /** 通知文字按 App 选的语言取；Application 资源可能还是系统语言，见 [AppLocale.localized] */
     private val text: Context get() = AppLocale.localized(context)
@@ -121,7 +123,8 @@ class SessionSupervisor(
                 registry.anyKeepAlive,
                 localServices.anyRunning,
                 subscription.active,
-            ) { live, svc, loggingIn -> live || svc || loggingIn }
+                antigravityAuth.active,
+            ) { live, svc, claudeLogin, agyLogin -> live || svc || claudeLogin || agyLogin }
                 .filter { it }
                 .collect { ClaudeCodeForegroundService.start(context) }
         }

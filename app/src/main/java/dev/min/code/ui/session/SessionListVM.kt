@@ -57,6 +57,8 @@ class SessionListVM(
     private val minMeta: ClaudeCodeSessionMetaStore,
     /** Codex 会话的元数据（置顶、分类、改名），threadId 当 key，与 Codex 引擎读标题的是同一个 */
     private val codexMeta: ClaudeCodeSessionMetaStore,
+    /** Antigravity 会话的元数据（置顶、分类、改名），sessionId 当 key */
+    private val antigravityMeta: ClaudeCodeSessionMetaStore,
     settingsStore: SettingsStore,
 ) : ViewModel() {
     /** Min 实验开关。关着时抽屉里不列 Min 的会话（会话与日志都还在，开回来原样列出） */
@@ -68,6 +70,9 @@ class SessionListVM(
 
     /** Codex 引擎目录里的会话摘要（rollout 文件的头部） */
     private val _codexSessions = MutableStateFlow<List<SessionSummary>>(emptyList())
+
+    /** Antigravity 引擎目录里的会话摘要（`session/list`） */
+    private val _antigravitySessions = MutableStateFlow<List<SessionSummary>>(emptyList())
 
     /** 磁盘上的 transcript（CLI 自己写的） */
     private val _diskSessions = MutableStateFlow<List<ClaudeCodeSessionStore.SessionSummary>>(emptyList())
@@ -121,7 +126,8 @@ class SessionListVM(
                 MinInputs(if (on) min else emptyList(), live, meta)
             },
             combine(_codexSessions, agents.live, codexMeta.items) { codex, live, meta -> MinInputs(codex, live, meta) },
-        ) { claude, min, codex ->
+            combine(_antigravitySessions, agents.live, antigravityMeta.items) { agy, live, meta -> MinInputs(agy, live, meta) },
+        ) { claude, min, codex, agy ->
             val (disk, live, active, meta) = claude
             val running = live.filter { it.isLive }
             val liveIds = running.map { it.key }.toSet()
@@ -208,7 +214,49 @@ class SessionListVM(
                     cwd = c.cwd,
                 )
             }
-            (orphanLive + fromDisk + fromMin + fromCodex).sortedWith(
+            val fromAntigravity = agy.sessions.map { a ->
+                val extra = agy.meta[a.ref.id] ?: SessionMeta()
+                val running = agy.live.firstOrNull { it.ref == a.ref }
+                SessionEntry(
+                    id = a.ref.id,
+                    title = extra.title?.takeIf { it.isNotBlank() }
+                        ?: running?.title?.takeIf { it.isNotBlank() }
+                        ?: a.title.ifBlank { context.getString(R.string.antigravity_session_untitled) },
+                    updatedAt = a.updatedAt,
+                    messageCount = a.messageCount,
+                    isLive = running?.keepAlive == true,
+                    isActive = false,
+                    pinned = extra.pinned,
+                    category = extra.category,
+                    titled = true,
+                    bodyText = a.bodyText,
+                    onDisk = false,
+                    engine = EngineKind.Antigravity,
+                    cwd = a.cwd,
+                )
+            }
+            val knownAgy = fromAntigravity.map { it.id }.toSet()
+            val orphanAntigravity = agy.live
+                .filter { it.ref.engine == EngineKind.Antigravity && it.keepAlive && it.ref.id !in knownAgy }
+                .map { liveAgy ->
+                    val extra = agy.meta[liveAgy.ref.id] ?: SessionMeta()
+                    SessionEntry(
+                        id = liveAgy.ref.id,
+                        title = extra.title?.takeIf { it.isNotBlank() }
+                            ?: liveAgy.title?.takeIf { it.isNotBlank() }
+                            ?: context.getString(if (liveAgy.busy) R.string.vm_new_session_busy else R.string.vm_new_session),
+                        updatedAt = Long.MAX_VALUE,
+                        messageCount = 0,
+                        isLive = true,
+                        isActive = false,
+                        pinned = extra.pinned,
+                        category = extra.category,
+                        titled = extra.title != null || !liveAgy.title.isNullOrBlank(),
+                        onDisk = false,
+                        engine = EngineKind.Antigravity,
+                    )
+                }
+            (orphanLive + fromDisk + fromMin + fromCodex + orphanAntigravity + fromAntigravity).sortedWith(
                 compareByDescending<SessionEntry> { it.pinned }
                     .thenByDescending { it.isLive }
                     .thenByDescending { it.updatedAt },
@@ -234,7 +282,8 @@ class SessionListVM(
         // Codex 的 rollout 也是回合里落盘的，同样重列（新建的会话要等第一轮才有文件）
         viewModelScope.launch {
             agents.live.map { list -> list.filter { it.ref.engine != EngineKind.ClaudeCode }.map { it.ref to it.busy } }
-                .distinctUntilChanged().debounce(MIN_RELIST_DEBOUNCE_MS).collect { reloadMin(); reloadCodex() }
+                .distinctUntilChanged().debounce(MIN_RELIST_DEBOUNCE_MS)
+                .collect { reloadMin(); reloadCodex(); reloadAntigravity() }
         }
     }
 
@@ -260,13 +309,22 @@ class SessionListVM(
         }
     }
 
-    /** 历史会话直接读 CLI 自己写的 transcript，不依赖 App 侧持久化 */
-    fun refreshSessions() {
-        viewModelScope.launch {
-            reloadMin()
-            reloadCodex()
-            reloadSessions()
+    private suspend fun reloadAntigravity() {
+        _antigravitySessions.value = try {
+            agents.engine(EngineKind.Antigravity).catalog.list()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
         }
+    }
+
+    /** 历史会话各引擎独立并发刷新，避免单一引擎慢响应拖住其他引擎抽屉 */
+    fun refreshSessions() {
+        viewModelScope.launch { reloadMin() }
+        viewModelScope.launch { reloadCodex() }
+        viewModelScope.launch { reloadAntigravity() }
+        viewModelScope.launch { reloadSessions() }
     }
 
     /** 每次重扫领一个号；扫完时号已经不是最新的，说明后面还有一次更晚开始的扫描，结果让给它 */
@@ -327,13 +385,14 @@ class SessionListVM(
     fun setSessionCategory(ref: SessionRef, category: String?) =
         metaOf(ref).update(ref.id) { it.copy(category = category?.trim()?.takeIf { name -> name.isNotBlank() }) }
 
-    /** 分类名三个引擎共用一张候选表：同一个分类下可以既有 Claude 会话也有 Min / Codex 会话 */
-    fun sessionCategories(): List<String> = (sessionMeta.categories() + minMeta.categories() + codexMeta.categories()).distinct()
+    /** 分类名四个引擎共用一张候选表：同一个分类下可以既有 Claude 会话也有 Min / Codex / Antigravity 会话 */
+    fun sessionCategories(): List<String> =
+        (sessionMeta.categories() + minMeta.categories() + codexMeta.categories() + antigravityMeta.categories()).distinct()
 
     fun renameSession(ref: SessionRef, title: String) {
         val trimmed = title.trim()
-        // 空名字：Codex 的元数据里清掉人手改的标题（回到第一句话拟的那个）；别的引擎没有这个语义，照旧不处理
-        if (trimmed.isBlank() && ref.engine != EngineKind.Codex) return
+        // 空名字：Codex / Antigravity 清掉人手改的标题（回到自动标题）；别的引擎照旧不处理
+        if (trimmed.isBlank() && ref.engine != EngineKind.Codex && ref.engine != EngineKind.Antigravity) return
         if (ref.engine != EngineKind.ClaudeCode) {
             // Min 的名字写进内核日志（在线与否都行），列表与 CLI 读同一个；Codex 只动 App 侧元数据（rollout 不碰）。
             // 都经引擎的 renameSession，列表才不用知道名字存在哪儿
@@ -366,6 +425,7 @@ class SessionListVM(
     private fun metaOf(ref: SessionRef): ClaudeCodeSessionMetaStore = when (ref.engine) {
         EngineKind.MinAgent -> minMeta
         EngineKind.Codex -> codexMeta
+        EngineKind.Antigravity -> antigravityMeta
         EngineKind.ClaudeCode -> sessionMeta
     }
 

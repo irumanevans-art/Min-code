@@ -37,5 +37,5 @@ internal fun shownSession(focus: Shown, claude: AgentSession?, agents: AgentSess
  */
 internal fun focusChanges(claudeKeys: Flow<String?>, agentRefs: Flow<SessionRef?>): Flow<Shown> = merge(
     claudeKeys.filterNotNull().map { Shown.ClaudeCode },
-    agentRefs.filterNotNull().filter { it.engine == EngineKind.MinAgent || it.engine == EngineKind.Codex }.map { Shown.Agents },
+    agentRefs.filterNotNull().filter { it.engine != EngineKind.ClaudeCode }.map { Shown.Agents },
 )

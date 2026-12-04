@@ -261,10 +261,54 @@ data class EngineCapabilities(
             claudeConfigFiles = ConfigFiles.Partial,
         )
 
+        /**
+         * Antigravity（反重力 / `agy acp --stdio`）：通过 ACP v1 协议实现与 Claude Code 对齐的完整能力，
+         * 包括多会话并发（3）、图片输入、Steering 插话、单轮打断 + ▶ 续跑、始终允许审批、提问卡（elicitation）、
+         * 计划模式、模型与思考强度热切（无需重启）、`!` 本地命令、附加目录、实时标题与进程输出。
+         */
+        val Antigravity = EngineCapabilities(
+            maxConcurrent = 3,
+            images = true,
+            busySend = BusySend.Steer,
+            withdrawQueued = false,
+            withdrawInFlight = false,
+            interruptTurn = true,
+            resume = ResumeSupport.Prompted,
+            approvalAlways = true,
+            questions = true,
+            planMode = true,
+            modelHotSwap = true,
+            effortHotSwap = true,
+            cwdChange = true,
+            userShell = true,
+            checkpointRevert = false,
+            subagents = false,
+            subagentDirectMessage = false,
+            backgroundTasks = false,
+            cost = true,
+            cacheStats = false,
+            liveTitle = true,
+            exportImport = false,
+            processOutput = true,
+            resumeAdvice = false,
+            recap = false,
+            rewind = false,
+            mcpServers = false,
+            workspaceTrust = false,
+            team = false,
+            autoReview = false,
+            schedule = false,
+            claudeConfigFiles = ConfigFiles.None,
+            advisor = false,
+            branch = false,
+            addDirectory = true,
+        )
+
         fun of(kind: EngineKind): EngineCapabilities = when (kind) {
             EngineKind.ClaudeCode -> ClaudeCode
             EngineKind.Codex -> Codex
             EngineKind.MinAgent -> MinAgent
+            EngineKind.Antigravity -> Antigravity
         }
     }
 }

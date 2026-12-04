@@ -89,6 +89,20 @@ class EngineCapabilitiesTest {
         assertEquals(EngineCapabilities.ClaudeCode, EngineCapabilities.of(EngineKind.ClaudeCode))
         assertEquals(EngineCapabilities.Codex, EngineCapabilities.of(EngineKind.Codex))
         assertEquals(EngineCapabilities.MinAgent, EngineCapabilities.of(EngineKind.MinAgent))
+        assertEquals(EngineCapabilities.Antigravity, EngineCapabilities.of(EngineKind.Antigravity))
+    }
+
+    @Test
+    fun `Antigravity column covers full ACP capabilities`() {
+        val agy = EngineCapabilities.Antigravity
+        assertEquals(3, agy.maxConcurrent)
+        assertTrue(agy.images)
+        assertEquals(BusySend.Steer, agy.busySend)
+        assertTrue(agy.interruptTurn)
+        assertEquals(ResumeSupport.Prompted, agy.resume)
+        assertTrue(agy.approvalAlways && agy.questions && agy.planMode)
+        assertTrue(agy.modelHotSwap && agy.effortHotSwap && agy.cwdChange && agy.userShell)
+        assertTrue(agy.cost && agy.liveTitle && agy.processOutput && agy.addDirectory)
     }
 
     // ---------------------------------------------------------------- 能力位与命令一一对应
@@ -139,7 +153,7 @@ class EngineCapabilitiesTest {
 
     @Test
     fun `stop, rename, refresh and the restart-path settings are accepted by every engine`() {
-        for (caps in listOf(EngineCapabilities.ClaudeCode, EngineCapabilities.Codex, EngineCapabilities.MinAgent)) {
+        for (caps in listOf(EngineCapabilities.ClaudeCode, EngineCapabilities.Codex, EngineCapabilities.MinAgent, EngineCapabilities.Antigravity)) {
             assertTrue(caps.supports(SessionCommand.Interrupt("1")))
             assertTrue(caps.supports(SessionCommand.Rename("1", "t")))
             assertTrue(caps.supports(SessionCommand.Refresh("1", setOf(RefreshTarget.Models))))
