@@ -45,7 +45,8 @@ internal fun LocalSlash.toCodexSection(): CodexSettingsSection? = when (this) {
     LocalSlash.EFFORT -> CodexSettingsSection.EFFORT
     LocalSlash.PERMISSION -> CodexSettingsSection.PERMISSIONS
     LocalSlash.CWD -> CodexSettingsSection.CWD
-    LocalSlash.NEW, LocalSlash.MCP, LocalSlash.AGENTS, LocalSlash.MEMORY, LocalSlash.CONFIG, LocalSlash.HOOKS -> null
+    LocalSlash.NEW, LocalSlash.MCP, LocalSlash.AGENTS, LocalSlash.MEMORY,
+    LocalSlash.CONFIG, LocalSlash.HOOKS, LocalSlash.SKILLS, LocalSlash.LOGIN -> null
 }
 
 /** 权限那一栏的当前值：落在某一档就写档名，否则直接写两个协议值——宁可难看也不能写错 */

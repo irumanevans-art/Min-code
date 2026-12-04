@@ -68,10 +68,11 @@ object AntigravityAcpProtocol {
         id: Long,
         cwd: String,
         additionalDirectories: List<String> = emptyList(),
+        mcpServers: List<AcpMcpServer> = emptyList(),
     ): String = encode(
         rpcRequest(id, "session/new") {
             put("cwd", cwd)
-            put("mcpServers", buildJsonArray {})
+            put("mcpServers", encodeMcpServers(mcpServers))
             if (additionalDirectories.isNotEmpty()) {
                 put("additionalDirectories", buildJsonArray { additionalDirectories.forEach { add(JsonPrimitive(it)) } })
             }
@@ -83,11 +84,12 @@ object AntigravityAcpProtocol {
         sessionId: String,
         cwd: String,
         additionalDirectories: List<String> = emptyList(),
+        mcpServers: List<AcpMcpServer> = emptyList(),
     ): String = encode(
         rpcRequest(id, "session/load") {
             put("sessionId", sessionId)
             put("cwd", cwd)
-            put("mcpServers", buildJsonArray {})
+            put("mcpServers", encodeMcpServers(mcpServers))
             if (additionalDirectories.isNotEmpty()) {
                 put("additionalDirectories", buildJsonArray { additionalDirectories.forEach { add(JsonPrimitive(it)) } })
             }
@@ -98,13 +100,39 @@ object AntigravityAcpProtocol {
         id: Long,
         sessionId: String,
         cwd: String,
+        mcpServers: List<AcpMcpServer> = emptyList(),
     ): String = encode(
         rpcRequest(id, "session/resume") {
             put("sessionId", sessionId)
             put("cwd", cwd)
-            put("mcpServers", buildJsonArray {})
+            put("mcpServers", encodeMcpServers(mcpServers))
         },
     )
+
+    private fun encodeMcpServers(servers: List<AcpMcpServer>): JsonArray = buildJsonArray {
+        for (s in servers) {
+            add(buildJsonObject {
+                put("name", s.name)
+                if (s.type == "http" || s.type == "sse") {
+                    put("type", s.type)
+                    put("url", s.url.orEmpty())
+                    put("headers", buildJsonArray {
+                        for ((k, v) in s.headers) {
+                            add(buildJsonObject { put("name", k); put("value", v) })
+                        }
+                    })
+                } else {
+                    put("command", s.command.orEmpty())
+                    put("args", buildJsonArray { s.args.forEach { add(JsonPrimitive(it)) } })
+                    put("env", buildJsonArray {
+                        for ((k, v) in s.env) {
+                            add(buildJsonObject { put("name", k); put("value", v) })
+                        }
+                    })
+                }
+            })
+        }
+    }
 
     fun sessionListRequest(id: Long, cwd: String? = null, cursor: String? = null): String = encode(
         rpcRequest(id, "session/list") {
@@ -474,6 +502,7 @@ object AntigravityAcpProtocol {
             val id = o.str("modelId") ?: return@mapNotNull null
             AcpSelectChoice(id = id, name = o.str("name") ?: id, description = o.str("description"))
         }
+        val tierName = parseTierName(result)
         return AcpSessionSetup(
             sessionId = sessionId,
             currentModeId = modesObj?.str("currentModeId"),
@@ -481,8 +510,12 @@ object AntigravityAcpProtocol {
             currentModelId = modelsObj?.str("currentModelId"),
             availableModels = models,
             configOptions = configOptions,
+            tierName = tierName,
         )
     }
+
+    fun parseTierName(result: JsonObject): String? =
+        result.obj("_meta")?.obj("antigravity")?.obj("tier")?.str("name")?.takeIf { it.isNotBlank() }
 
     fun parseConfigOptions(arr: JsonArray?): List<AcpConfigOption> = arr.orEmpty().mapNotNull { el ->
         val o = el as? JsonObject ?: return@mapNotNull null
@@ -515,17 +548,184 @@ object AntigravityAcpProtocol {
 
     fun parsePromptStopReason(result: JsonObject): String = result.str("stopReason") ?: "end_turn"
 
-    /** 把 ACP 的 `Diff(path, oldText, newText)` 渲染成统一 diff，供工具卡 DiffView 与改动面板展示。 */
+    fun parsePromptResult(result: JsonObject): AcpPromptResult {
+        val usage = result.obj("usage")
+        return AcpPromptResult(
+            stopReason = parsePromptStopReason(result),
+            inputTokens = usage?.long("inputTokens")?.toInt(),
+            outputTokens = usage?.long("outputTokens")?.toInt(),
+            cachedReadTokens = usage?.long("cachedReadTokens")?.toInt(),
+            cachedWriteTokens = usage?.long("cachedWriteTokens")?.toInt(),
+            thoughtTokens = usage?.long("thoughtTokens")?.toInt(),
+            totalTokens = usage?.long("totalTokens")?.toInt(),
+        )
+    }
+
+    /**
+     * 把 ACP 的 `Diff(path, oldText, newText)` 计算成真正的行级最小 unified diff（带 3 行上下文 hunk 折叠）：
+     * - `oldText == null` 视为新建文件，输出 `new file mode 100644` 与 `--- /dev/null`，供改动浮层正确识别；
+     * - 常规文件走 LCS 最小编辑序列，避免修改 1 行时整文件 `+500 −500`；
+     * - 超大文件（`old * new > 400_000`）自动退回公共前后缀折叠，确保手机端不 OOM 不卡顿。
+     */
     fun formatUnifiedDiff(diff: AcpDiff): String {
-        val oldLines = diff.oldText?.split('\n').orEmpty()
-        val newLines = diff.newText.split('\n')
+        val relPath = diff.path.removePrefix("/")
+        val newLines = splitDiffLines(diff.newText)
+        if (diff.oldText == null) {
+            return buildString {
+                append("new file mode 100644\n")
+                append("--- /dev/null\n")
+                append("+++ b/").append(relPath).append('\n')
+                append("@@ -0,0 +1,").append(newLines.size).append(" @@\n")
+                for (line in newLines) append('+').append(line).append('\n')
+            }.trimEnd('\n')
+        }
+        val oldLines = splitDiffLines(diff.oldText)
+        val ops = computeLineDiffOps(oldLines, newLines)
+        val hunks = groupIntoHunks(ops, contextLines = DIFF_CONTEXT_LINES)
+        if (hunks.isEmpty()) {
+            return "--- a/$relPath\n+++ b/$relPath"
+        }
         return buildString {
-            append("--- a/").append(diff.path.removePrefix("/")).append('\n')
-            append("+++ b/").append(diff.path.removePrefix("/")).append('\n')
-            append("@@ -1,").append(oldLines.size).append(" +1,").append(newLines.size).append(" @@\n")
-            for (line in oldLines) append('-').append(line).append('\n')
-            for (line in newLines) append('+').append(line).append('\n')
+            append("--- a/").append(relPath).append('\n')
+            append("+++ b/").append(relPath).append('\n')
+            for (hunk in hunks) {
+                append("@@ -").append(hunk.oldStart).append(',').append(hunk.oldCount)
+                    .append(" +").append(hunk.newStart).append(',').append(hunk.newCount)
+                    .append(" @@\n")
+                for (op in hunk.ops) {
+                    append(op.prefix).append(op.line).append('\n')
+                }
+            }
         }.trimEnd('\n')
+    }
+
+    private const val DIFF_CONTEXT_LINES = 3
+    private const val MAX_LCS_CELLS = 400_000
+
+    private data class DiffOp(val prefix: Char, val line: String)
+    private data class DiffHunk(
+        val oldStart: Int,
+        val oldCount: Int,
+        val newStart: Int,
+        val newCount: Int,
+        val ops: List<DiffOp>,
+    )
+
+    private fun splitDiffLines(text: String): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val trimmed = if (normalized.endsWith('\n')) normalized.dropLast(1) else normalized
+        return if (trimmed.isEmpty()) listOf("") else trimmed.split('\n')
+    }
+
+    private fun computeLineDiffOps(oldLines: List<String>, newLines: List<String>): List<DiffOp> {
+        var prefix = 0
+        val minLen = minOf(oldLines.size, newLines.size)
+        while (prefix < minLen && oldLines[prefix] == newLines[prefix]) prefix++
+        var suffix = 0
+        while (
+            suffix < oldLines.size - prefix &&
+            suffix < newLines.size - prefix &&
+            oldLines[oldLines.size - 1 - suffix] == newLines[newLines.size - 1 - suffix]
+        ) {
+            suffix++
+        }
+
+        val midOld = oldLines.subList(prefix, oldLines.size - suffix)
+        val midNew = newLines.subList(prefix, newLines.size - suffix)
+        val out = ArrayList<DiffOp>(oldLines.size + newLines.size)
+        for (i in 0 until prefix) out += DiffOp(' ', oldLines[i])
+
+        if (midOld.isEmpty()) {
+            midNew.forEach { out += DiffOp('+', it) }
+        } else if (midNew.isEmpty()) {
+            midOld.forEach { out += DiffOp('-', it) }
+        } else if (midOld.size.toLong() * midNew.size.toLong() <= MAX_LCS_CELLS) {
+            val m = midOld.size
+            val n = midNew.size
+            val dp = Array(m + 1) { IntArray(n + 1) }
+            for (i in m - 1 downTo 0) {
+                for (j in n - 1 downTo 0) {
+                    dp[i][j] = if (midOld[i] == midNew[j]) dp[i + 1][j + 1] + 1
+                    else maxOf(dp[i + 1][j], dp[i][j + 1])
+                }
+            }
+            var i = 0
+            var j = 0
+            while (i < m && j < n) {
+                when {
+                    midOld[i] == midNew[j] -> {
+                        out += DiffOp(' ', midOld[i])
+                        i++; j++
+                    }
+                    dp[i + 1][j] >= dp[i][j + 1] -> {
+                        out += DiffOp('-', midOld[i])
+                        i++
+                    }
+                    else -> {
+                        out += DiffOp('+', midNew[j])
+                        j++
+                    }
+                }
+            }
+            while (i < m) { out += DiffOp('-', midOld[i]); i++ }
+            while (j < n) { out += DiffOp('+', midNew[j]); j++ }
+        } else {
+            midOld.forEach { out += DiffOp('-', it) }
+            midNew.forEach { out += DiffOp('+', it) }
+        }
+
+        for (i in oldLines.size - suffix until oldLines.size) out += DiffOp(' ', oldLines[i])
+        return out
+    }
+
+    private fun groupIntoHunks(ops: List<DiffOp>, contextLines: Int): List<DiffHunk> {
+        val changeIndices = ops.indices.filter { ops[it].prefix != ' ' }
+        if (changeIndices.isEmpty()) return emptyList()
+
+        // 预先记录每条 op 对应的 1-based 旧/新行号起点
+        val oldLineAt = IntArray(ops.size)
+        val newLineAt = IntArray(ops.size)
+        var oldCur = 1
+        var newCur = 1
+        for (idx in ops.indices) {
+            oldLineAt[idx] = oldCur
+            newLineAt[idx] = newCur
+            when (ops[idx].prefix) {
+                ' ' -> { oldCur++; newCur++ }
+                '-' -> oldCur++
+                '+' -> newCur++
+            }
+        }
+
+        val ranges = mutableListOf<IntRange>()
+        var curStart = (changeIndices.first() - contextLines).coerceAtLeast(0)
+        var curEnd = (changeIndices.first() + contextLines).coerceAtMost(ops.lastIndex)
+        for (ci in changeIndices.drop(1)) {
+            val s = (ci - contextLines).coerceAtLeast(0)
+            val e = (ci + contextLines).coerceAtMost(ops.lastIndex)
+            if (s <= curEnd + 1) {
+                curEnd = maxOf(curEnd, e)
+            } else {
+                ranges += curStart..curEnd
+                curStart = s
+                curEnd = e
+            }
+        }
+        ranges += curStart..curEnd
+
+        return ranges.map { range ->
+            val slice = ops.subList(range.first, range.last + 1)
+            val oldCount = slice.count { it.prefix != '+' }
+            val newCount = slice.count { it.prefix != '-' }
+            DiffHunk(
+                oldStart = oldLineAt[range.first],
+                oldCount = oldCount,
+                newStart = newLineAt[range.first],
+                newCount = newCount,
+                ops = slice,
+            )
+        }
     }
 
     private fun renderJsonOutput(el: JsonElement): String? = when (el) {
@@ -558,6 +758,26 @@ data class AcpSessionListPage(
 
 data class PromptImage(val mimeType: String, val base64Data: String)
 
+data class AcpMcpServer(
+    val name: String,
+    val type: String = "http",
+    val url: String? = null,
+    val command: String? = null,
+    val args: List<String> = emptyList(),
+    val headers: Map<String, String> = emptyMap(),
+    val env: Map<String, String> = emptyMap(),
+)
+
+data class AcpPromptResult(
+    val stopReason: String,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val cachedReadTokens: Int? = null,
+    val cachedWriteTokens: Int? = null,
+    val thoughtTokens: Int? = null,
+    val totalTokens: Int? = null,
+)
+
 data class AcpSelectChoice(val id: String, val name: String, val description: String? = null)
 
 data class AcpConfigOption(
@@ -575,6 +795,7 @@ data class AcpSessionSetup(
     val currentModelId: String?,
     val availableModels: List<AcpSelectChoice>,
     val configOptions: List<AcpConfigOption>,
+    val tierName: String? = null,
 )
 
 data class AcpSessionInfoItem(

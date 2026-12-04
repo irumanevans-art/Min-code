@@ -69,6 +69,25 @@ private val SLASH_COMMAND_ZH = mapOf(
     "fewer-permission-prompts" to "扫描历史记录，把常用的只读命令加进白名单，减少权限询问",
     "remember" to "把一件事记进长期记忆",
     "skill-doctor" to "自检技能（skill）定义是否有问题",
+    // Antigravity（反重力）专有斜杠命令与内置工作流
+    "goal" to "长程目标模式：持续自主推进并验证，直到目标彻底完成（后接目标描述）",
+    "plan" to "先制定分步实施方案再动手，可与 /grill-me 链式组合",
+    "grill-me" to "交互式深度访谈，逐项敲定方案与设计取舍（后接需求或话题）",
+    "boost" to "高强度深度思考 + 多视角审查 + 严格验证编排（适合复杂编码或研究）",
+    "teamwork" to "启动多 Agent 自主协作团队，分工攻克大型项目（后接任务说明）",
+    "swarm" to "多 Agent 群智并行协作（共享消息板，较耗配额，适合可并行拆分任务）",
+    "schedule" to "创建定时循环任务或一次性延时提醒（后接周期与指令）",
+    "browser" to "调用浏览器子 Agent 执行网页搜索与页面交互任务",
+    "learn" to "复盘刚才的纠偏或复杂排障，沉淀成可复用的 Skill 或 Rule",
+    "run-workflow" to "编写并运行 Python 多 Agent 编排工作流脚本",
+    "automation" to "交互式设计并创建后台自动化定时任务",
+    "agy-customizations" to "查看或引导创建 Antigravity 技能、规则、插件、钩子与 MCP 配置",
+    "antigravity-guide" to "查询 Antigravity CLI / IDE / 自定义系统的权威指南与用法",
+    "mode" to "切换权限模式（默认 / 自动接受编辑 / 自动 / 计划）",
+    "skills" to "查看已安装的 Skills 与 Plugins 清单",
+    "plugins" to "查看已安装的 Plugins 与 Skills 清单",
+    "cd" to "切换当前工作目录",
+    "new" to "开启一条全新会话",
 )
 
 /**
@@ -102,6 +121,13 @@ private val MODEL_DESCRIPTION_ZH = mapOf(
     // 同 Sonnet 5.5：没有这一条，前缀回退会让 `claude-haiku-5-5` 落空
     "claude-haiku-5-5" to "Haiku 5.5 · 最快，适合简单问答 · 每百万 token \$0.10 / \$0.50（超过 100K 的提示 \$0.50 / \$2.50）· 1M 上下文（原生）· 支持思考强度",
     "claude-haiku-4-5" to "Haiku 4.5 · 最快，适合简单问答 · 每百万 token \$1 / \$5 · 200k 上下文 · 不支持思考强度",
+    // Antigravity 官方模型目录
+    "gemini-4-neon" to "Gemini 4 Neon · Antigravity 主力旗舰模型 · 1M 上下文 · 支持多档思考强度",
+    "gemini-4-carbon" to "Gemini 4 Carbon · 速度与质量均衡的通用模型 · 1M 上下文",
+    "gemini-4-hydrogen" to "Gemini 4 Hydrogen · 高速轻量模型 · 适合快速检索与简单任务",
+    "gemini-pro-orchestrator-neon" to "Orchestrator (Neon) · 面向复杂多步编排与子 Agent 调度的旗舰版本",
+    "gemini-pro-orchestrator" to "Orchestrator (Carbon) · 均衡多步编排版本",
+    "gemini-pro-orchestrator-argon" to "Orchestrator (Argon) · 深度推理多步编排版本",
 )
 
 /**

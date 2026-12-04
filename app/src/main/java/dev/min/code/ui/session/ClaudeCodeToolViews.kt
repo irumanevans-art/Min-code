@@ -317,9 +317,9 @@ internal fun toolBadge(item: ChatItem.ToolCall, labels: TranscriptLabels): Strin
 
 private fun toolResultBadge(item: ChatItem.ToolCall, labels: TranscriptLabels): String? = when (item.name) {
     "Edit", "Write", "MultiEdit" -> {
-        // 走 bounded 版本：这是折叠态就要算的东西，列表里每一行、每次重组都要过一遍，
-        // 一个 200KB 的 Write 会在滚动时反复拼出同样大小的字符串
-        val diff = boundedDiffOf(item.name, item.input, labels)
+        // 优先用引擎已经提供的真实 unified diff（Antigravity / Codex / CC structuredPatch），
+        // 再退回到按入参现算的 boundedDiffOf，避免入参字段形态不同时丢掉 `+N −M` 角标
+        val diff = item.editDiff?.takeIf { it.isNotBlank() } ?: boundedDiffOf(item.name, item.input, labels)
         if (diff.isBlank()) null else parseDiffStats(diff).let { "+${it.additions} −${it.deletions}" }
     }
 

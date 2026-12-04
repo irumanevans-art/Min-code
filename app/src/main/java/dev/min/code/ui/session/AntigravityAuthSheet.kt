@@ -69,6 +69,7 @@ fun AntigravityAuthSheet(
     val inProgress by auth.active.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var enterprise by rememberSaveable { mutableStateOf(initialEnterprise) }
+    var useCodeMode by rememberSaveable { mutableStateOf(false) }
     var askCancel by remember { mutableStateOf(false) }
     var noBrowser by remember { mutableStateOf(false) }
     var authCode by rememberSaveable { mutableStateOf("") }
@@ -88,7 +89,11 @@ fun AntigravityAuthSheet(
         // 切到外部浏览器返回、或 Activity 重建时若登录仍在进行中（含等待粘贴验证码），绝不中断并重开
         if (!auth.active.value) {
             auth.acknowledge()
-            auth.startBrowserLogin(enterprise = enterprise)
+            if (useCodeMode && !enterprise) {
+                auth.startCodeLogin()
+            } else {
+                auth.startBrowserLogin(enterprise = enterprise)
+            }
         }
     }
 
@@ -97,6 +102,7 @@ fun AntigravityAuthSheet(
             AntigravityLoginState.Idle -> if (started) onDismiss()
             is AntigravityLoginState.Browser -> {
                 started = true
+                useCodeMode = false
                 if (lastOpenedUrl != s.url) {
                     lastOpenedUrl = s.url
                     noBrowser = !context.openInExternalBrowser(s.url)
@@ -104,6 +110,7 @@ fun AntigravityAuthSheet(
             }
             is AntigravityLoginState.CodeEntry -> {
                 started = true
+                useCodeMode = true
                 if (lastOpenedUrl != s.url) {
                     lastOpenedUrl = s.url
                     noBrowser = !context.openInExternalBrowser(s.url)
@@ -147,17 +154,38 @@ fun AntigravityAuthSheet(
                     stringResource(R.string.antigravity_auth_google_enterprise),
                 ),
                 selected = if (enterprise) 1 else 0,
-                enabled = state !is AntigravityLoginState.CodeEntry && state != AntigravityLoginState.Verifying,
+                enabled = state != AntigravityLoginState.Verifying,
                 onSelect = { index ->
                     val next = index == 1
                     if (next != enterprise) {
                         enterprise = next
+                        if (next) useCodeMode = false
                         lastOpenedUrl = null
-                        auth.cancelLogin()
+                        authCode = ""
                         auth.startBrowserLogin(enterprise = next)
                     }
                 },
             )
+
+            if (!enterprise) {
+                InkSegmented(
+                    options = listOf(
+                        stringResource(R.string.antigravity_login_method_browser),
+                        stringResource(R.string.antigravity_login_method_code),
+                    ),
+                    selected = if (useCodeMode) 1 else 0,
+                    enabled = state != AntigravityLoginState.Verifying,
+                    onSelect = { index ->
+                        val nextCode = index == 1
+                        if (nextCode != useCodeMode) {
+                            useCodeMode = nextCode
+                            lastOpenedUrl = null
+                            authCode = ""
+                            if (nextCode) auth.startCodeLogin() else auth.startBrowserLogin(enterprise = false)
+                        }
+                    },
+                )
+            }
 
             AnimatedContent(
                 targetState = state,

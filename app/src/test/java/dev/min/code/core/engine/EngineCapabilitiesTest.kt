@@ -102,7 +102,8 @@ class EngineCapabilitiesTest {
         assertEquals(ResumeSupport.Prompted, agy.resume)
         assertTrue(agy.approvalAlways && agy.questions && agy.planMode)
         assertTrue(agy.modelHotSwap && agy.effortHotSwap && agy.cwdChange && agy.userShell)
-        assertTrue(agy.cost && agy.liveTitle && agy.processOutput && agy.addDirectory)
+        assertTrue(agy.cost && agy.cacheStats && agy.checkpointRevert && agy.liveTitle && agy.processOutput && agy.addDirectory)
+        assertEquals(ConfigFiles.Partial, agy.claudeConfigFiles)
     }
 
     // ---------------------------------------------------------------- 能力位与命令一一对应

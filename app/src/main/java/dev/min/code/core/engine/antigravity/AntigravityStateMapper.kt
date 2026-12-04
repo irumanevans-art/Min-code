@@ -75,6 +75,18 @@ object AntigravityStateMapper {
         }
         val commands = mergeCommands(state)
 
+        val cachedRead = state.lastTurnCachedReadTokens ?: 0
+        val freshInput = state.lastTurnInputTokens ?: 0
+        val totalInputForCache = cachedRead + freshInput
+        val cacheReadRatio = if (cachedRead > 0 && totalInputForCache > 0) {
+            (cachedRead.toDouble() / totalInputForCache.toDouble()).coerceIn(0.0, 1.0)
+        } else {
+            null
+        }
+        val effectiveConnection = context.connection ?: state.tierName?.let { tier ->
+            ConnectionView(profileId = null, profileLabel = tier, stale = false)
+        }
+
         return AgentSessionState(
             ref = ref,
             status = state.status,
@@ -104,8 +116,8 @@ object AntigravityStateMapper {
                 contextLimit = state.contextLimit,
                 costUsd = state.costAmount?.takeIf { (state.costCurrency ?: "USD").equals("USD", ignoreCase = true) },
                 costText = costText,
-                turnOutputTokens = null,
-                cacheReadRatio = null,
+                turnOutputTokens = state.lastTurnOutputTokens,
+                cacheReadRatio = cacheReadRatio,
             ),
             tasks = emptyList(),
             threads = emptyList(),
@@ -113,7 +125,7 @@ object AntigravityStateMapper {
             plan = state.planMarkdown,
             stopping = false,
             errorMessage = state.errorMessage,
-            connection = context.connection,
+            connection = effectiveConnection,
             reportedModel = settings.model?.label,
             open = false,
         )
@@ -124,7 +136,7 @@ object AntigravityStateMapper {
         text = state.streamingText,
         thinking = state.streamingThinking,
         toolDrafts = emptyList(),
-        toolOutput = emptyMap(),
+        toolOutput = state.liveToolOutput,
     )
 
     /**
@@ -393,5 +405,18 @@ object AntigravityStateMapper {
         return fromAcp + locals
     }
 
-    private val LOCAL_COMMANDS = listOf("model", "effort", "permissions", "cd", "new").map { SlashCommandView(it, null) }
+    private val LOCAL_COMMANDS = listOf(
+        "model",
+        "effort",
+        "mode",
+        "permissions",
+        "mcp",
+        "memory",
+        "skills",
+        "config",
+        "cd",
+        "add-dir",
+        "login",
+        "new",
+    ).map { SlashCommandView(it, null) }
 }

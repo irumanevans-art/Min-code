@@ -4,6 +4,18 @@
 
 ## 未发布
 
+## 2.1.43-beta.1（测试版） — 2026-12-04
+
+- **Antigravity（反重力）命令行与专有命令全面升级**：
+  - 修复 `/` 斜杠补全菜单敲空格写参数后不收起的问题，新增链式斜杠命令补全（如 `/plan /grill-me <任务>`），补全 `/goal`、`/plan`、`/grill-me`、`/boost`、`/teamwork`、`/swarm`、`/schedule`、`/browser`、`/learn`、`/compact`、`/run-workflow` 等反重力专有命令与模型中文说明；
+  - 新增 `/mode`、`/mcp`、`/memory`、`/skills`、`/config`、`/login` 本地接管与 `/model <简称>` 按 ACP 真实模型目录智能匹配；`/compact` 完成后展示上下文压缩回执；
+  - 自动写入 `/etc/profile.d/antigravity.sh` 与 `/usr/local/bin/agy` 软链，终端页与 `!` shell 直接敲 `agy` 立即可用。
+- **工具渲染、行级 Diff、用量统计与生态对齐 Claude Code**：
+  - 归一化 `agy` 全部 PascalCase 工具入参并实现真正的行级 LCS Unified Diff（新建文件带 `new file mode`，告别改一行显示 `+500 −500`）；
+  - 消费 `session/prompt` 返回的 Token 与缓存命中率、展示账号订阅等级（`_meta.antigravity.tier`）与实时工具输出流，修复模型选择器高亮错位，连接面板支持直接点选已拉取的模型；
+  - 自动向 Antigravity 会话注入 Min 手机操控 MCP（`min-device`），新增 Antigravity 原生配置面板（MCP / `AGENTS.md` & `GEMINI.md` 规则记忆 / Skills / 账号），并接通底部改动浮层文件撤销（`checkpointRevert`）；
+  - 登录面板顶层提供「浏览器自动回调」与「验证码粘贴登录」并列一键切换。
+
 ## 2.1.42-beta.1（测试版） — 2026-12-04
 
 - **修复 Antigravity Google 登录看不到验证码粘贴入口与回调失败的问题**：

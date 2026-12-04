@@ -98,7 +98,7 @@ internal fun LocalSlash.toSection(): SettingsSection? = when (this) {
     LocalSlash.PERMISSION -> SettingsSection.MODE
     LocalSlash.CWD -> SettingsSection.CWD
     LocalSlash.NEW, LocalSlash.MCP, LocalSlash.AGENTS, LocalSlash.MEMORY,
-    LocalSlash.CONFIG, LocalSlash.HOOKS -> null
+    LocalSlash.CONFIG, LocalSlash.HOOKS, LocalSlash.SKILLS, LocalSlash.LOGIN -> null
 }
 
 /** 引擎有 MCP 面板（[EngineCapabilities.mcpServers]）时 `/mcp` 开设置里的 MCP 段；其余引擎它是 CC 配置面板的入口（上面返回 null） */
@@ -459,6 +459,18 @@ internal fun ClaudeCodeSettingsSheet(
                     }
                 }
             }
+        }
+
+        if (layout.connectionEntry) {
+            OptionRow(
+                title = stringResource(R.string.antigravity_connection_title),
+                subtitle = session.connection?.profileLabel ?: stringResource(R.string.antigravity_connection_open),
+                selected = false,
+                onClick = {
+                    onDismiss()
+                    actions.onOpenConnection()
+                },
+            )
         }
     }
 }

@@ -127,6 +127,9 @@ internal fun ClaudeCodeInputBar(
     withdrawnMessages: Flow<ComposerDraft> = NoWithdrawals,
     /** 占位字换一句（子 agent 视图：「发给 @general-purpose…」）。null = 照常 */
     hintOverride: String? = null,
+    /** 外部面板（例如 Antigravity Skills 列表）点选要插入输入框的命令文本 */
+    externalInsert: String? = null,
+    onExternalInsertConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var input by remember { mutableStateOf(restoredDraft.text) }
@@ -171,6 +174,11 @@ internal fun ClaudeCodeInputBar(
             input = if (input.isBlank()) draft.text else draft.text + "\n" + input
             images = draft.images.map { PendingImage(it.name, ImageInput(it.mediaType, it.base64)) } + images
         }
+    }
+    LaunchedEffect(externalInsert) {
+        val text = externalInsert ?: return@LaunchedEffect
+        input = if (input.isBlank()) text else "$text$input"
+        onExternalInsertConsumed()
     }
     DisposableEffect(Unit) {
         // 清后台走进程生命周期，不走页面 ON_STOP：打开文件页也会停掉 Nav 条目。
@@ -276,11 +284,18 @@ internal fun ClaudeCodeInputBar(
     }
 
     val running = session.accepting
-    // 输入以 "/" 开头时把斜杠命令顶上来（就地补全，比翻设置面板快）
-    val slashQuery = input.takeIf { it.startsWith("/") }?.drop(1)?.substringBefore(' ')
+    // 仅在光标末尾正在输入 `/xxx`（无尾随空格）时弹出补全；敲完空格写参数立刻收起，并支持 `/plan /grill-me` 链式补全
+    val slashToken = activeSlashToken(input)
+    val slashQuery = slashToken?.query
     val matchedCommands = remember(slashQuery, session.slashCommands) {
         if (slashQuery == null) emptyList()
-        else session.slashCommands.filter { it.name.contains(slashQuery, ignoreCase = true) }.take(SLASH_MENU_MAX)
+        else {
+            val prefix = session.slashCommands.filter { it.name.startsWith(slashQuery, ignoreCase = true) }
+            val contains = session.slashCommands.filter {
+                !it.name.startsWith(slashQuery, ignoreCase = true) && it.name.contains(slashQuery, ignoreCase = true)
+            }
+            (prefix + contains).take(SLASH_MENU_MAX)
+        }
     }
 
     fun composeMessage(): String {
@@ -318,7 +333,15 @@ internal fun ClaudeCodeInputBar(
 
     fun submit() {
         // 去向由 routeSubmit 判（顺序即语义，见它的注释）；这里只管按结果动手
-        when (val route = routeSubmit(input, capabilities, session.slashCommands, session.settings.relayModels.map { ClaudeCodeManager.RelayModel(it.id) })) {
+        when (
+            val route = routeSubmit(
+                input = input,
+                capabilities = capabilities,
+                slashCommands = session.slashCommands,
+                relayModels = session.settings.relayModels.map { ClaudeCodeManager.RelayModel(it.id) },
+                sessionModels = session.settings.models,
+            )
+        ) {
             // 终端里 Claude Code 的 bash 模式。附件和图片留着，下一条消息接着发
             is SubmitRoute.Shell -> {
                 onRunShell(route.command)
@@ -390,14 +413,17 @@ internal fun ClaudeCodeInputBar(
 
         AnimatedVisibility(visible = matchedCommands.isNotEmpty(), enter = InkMotion.expand, exit = InkMotion.collapse) {
             Column {
-                SlashCommandList(shownCommands) { picked ->
-                    // 与手打回车同一个判定：按引擎认（Codex 的 /permissions 是权限档，不是 CC 的 hooks 面板）
-                    val local = localSlashTarget("/${picked.name}", capabilities, session.slashCommands)
+                val useChineseDesc = isChineseUi() && chineseDescriptions
+                SlashCommandList(shownCommands, chineseDescriptions = useChineseDesc) { picked ->
+                    val token = activeSlashToken(input)
+                    val isChained = token != null && token.startIndex > 0
+                    // 链式写法（如 `/plan /grill-me`）不做本地面板接管，直接拼进命令行
+                    val local = if (isChained) null else localSlashTarget("/${picked.name}", capabilities, session.slashCommands)
                     if (local != null) {
                         handleLocal(local)
                         input = ""
                     } else {
-                        input = "/${picked.name} "
+                        input = applySlashSuggestion(input, picked.name)
                     }
                 }
                 InkDivider()
@@ -615,12 +641,17 @@ private const val SLASH_MENU_MAX = 40
 @Composable
 private fun SlashCommandList(
     commands: List<SlashCommandView>,
+    chineseDescriptions: Boolean,
     onPick: (SlashCommandView) -> Unit,
 ) {
     // 菜单高度封顶 200dp 时第六行会被切掉一截、后面的又够不着（模拟器验收见到 14 条只露 5 条）：封顶不变，改成能滚
     Column(modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
         commands.forEach { cmd ->
-            SlashSuggestionRow(command = "/${cmd.name}", description = cmd.description, onClick = { onPick(cmd) })
+            SlashSuggestionRow(
+                command = "/${cmd.name}",
+                description = slashCommandDescription(cmd.name, cmd.description, chineseDescriptions),
+                onClick = { onPick(cmd) },
+            )
         }
     }
 }

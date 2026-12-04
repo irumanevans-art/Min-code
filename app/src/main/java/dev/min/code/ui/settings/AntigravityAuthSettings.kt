@@ -155,6 +155,7 @@ internal fun AntigravityAuthSettings(vm: SettingsVM, settings: AppSettings) {
     if (showConnection) {
         AntigravityConnectionSheet(
             config = config,
+            knownModels = status.knownModels,
             onSave = {
                 vm.saveAntigravityConfig(it)
                 showConnection = false

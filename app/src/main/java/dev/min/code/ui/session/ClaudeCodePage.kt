@@ -387,7 +387,17 @@ fun ClaudeCodePage(
     // 会话内容页下命令的出口，按 ViewModel 建一份记住（见 SessionActions）。
     // Codex 连接方式面板住在本函数顶层，设置里的入口经它回来开
     val sessionActions = remember(vm, toolsVm) {
-        SessionActions.from(vm, toolsVm, onOpenCodexConnection = { showCodexConnection = true })
+        SessionActions.from(
+            vm,
+            toolsVm,
+            onOpenCodexConnection = {
+                if (vm.session.value.ref.engine == EngineKind.Antigravity) {
+                    showAntigravityConnection = true
+                } else {
+                    showCodexConnection = true
+                }
+            },
+        )
     }
 
     val drawer: @Composable (paneWidth: Dp?) -> Unit = { paneWidth ->
@@ -483,6 +493,11 @@ fun ClaudeCodePage(
                 showMenu = setup.ready,
                 onOpenDrawer = if (wide) toggleSessionList else openSessionList,
                 onOpenPlan = { showPlan = true },
+                onOpenAntigravityLogin = {
+                    antigravityLoginEnterprise = antigravityConfig.authMode == dev.min.code.core.antigravity.AntigravityAuthMode.GOOGLE_ENTERPRISE
+                    showAntigravityLogin = true
+                },
+                onOpenAntigravityConnection = { showAntigravityConnection = true },
                 onComposerFocusChange = { composerFocused = it },
                 codexProfileModel = codexProfile.model.trim().takeIf { it.isNotBlank() },
             )
@@ -608,6 +623,7 @@ fun ClaudeCodePage(
     if (showAntigravityConnection) {
         AntigravityConnectionSheet(
             config = antigravityConfig,
+            knownModels = antigravityStatus.knownModels,
             onSave = {
                 vm.saveAntigravityConfig(it)
                 showAntigravityConnection = false
@@ -987,6 +1003,8 @@ private fun SessionContent(
     dailyCostUsd: Double,
     chineseDescriptions: Boolean,
     onOpenPlan: () -> Unit,
+    onOpenAntigravityLogin: () -> Unit = {},
+    onOpenAntigravityConnection: () -> Unit = {},
     showMenu: Boolean = true,
     onOpenDrawer: () -> Unit = {},
     /** 输入框的焦点变化，一路报到页面顶层的"键盘收起就清焦点"那条效应里 */
@@ -1067,6 +1085,7 @@ private fun SessionContent(
     // 交互式斜杠命令（/mcp、/agents、/memory…）打开的配置面板。它们改的是 Rootfs 里的
     // 配置文件，和「会话设置」那张 sheet 是两回事，所以状态提在这里而不是输入栏内部。
     var configCommand by rememberSaveable { mutableStateOf<LocalSlash?>(null) }
+    var externalInsert by remember { mutableStateOf<String?>(null) }
 
     // 终端浮层。和会话同一个 rootfs 里的真 bash，见 [ClaudeCodeTerminalSheet]
     var showTerminal by rememberSaveable { mutableStateOf(false) }
@@ -1461,13 +1480,21 @@ private fun SessionContent(
                         onDeleteWorkspaceFile = actions.deleteWorkspaceFile,
                         onSearchFiles = actions.searchFiles,
                         onLoadImage = actions.loadImage,
-                        onOpenLocalCommand = { configCommand = it },
+                        onOpenLocalCommand = { cmd ->
+                            if (cmd == LocalSlash.LOGIN && session.ref.engine == EngineKind.Antigravity) {
+                                onOpenAntigravityLogin()
+                            } else {
+                                configCommand = cmd
+                            }
+                        },
                         extras = vm.extras,
                         onComposerFocusChange = onComposerFocusChange,
                         restoredDraft = composerDraft,
                         onDraftChange = { actions.saveComposerDraft(boundId, it) },
                         onDraftSnapshot = { actions.snapshotComposerOnStop(boundId, it) },
                         withdrawnMessages = vm.withdrawnMessages,
+                        externalInsert = externalInsert,
+                        onExternalInsertConsumed = { externalInsert = null },
                     )
                 }
             }
@@ -1476,12 +1503,23 @@ private fun SessionContent(
     }
 
     configCommand?.let { command ->
-        ClaudeCodeConfigSheet(
-            command = command,
-            vm = configVm,
-            onRunInit = actions.runInit,
-            onDismiss = { configCommand = null },
-        )
+        if (session.ref.engine == EngineKind.Antigravity) {
+            AntigravityConfigSheet(
+                command = command,
+                cwd = session.cwd,
+                onPickSkill = { name -> externalInsert = "/$name " },
+                onOpenConnection = onOpenAntigravityConnection,
+                onOpenLogin = onOpenAntigravityLogin,
+                onDismiss = { configCommand = null },
+            )
+        } else {
+            ClaudeCodeConfigSheet(
+                command = command,
+                vm = configVm,
+                onRunInit = actions.runInit,
+                onDismiss = { configCommand = null },
+            )
+        }
     }
 
     if (showShells) {

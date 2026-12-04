@@ -177,6 +177,14 @@ class EngineUiTest {
             listOf(EngineKind.ClaudeCode, EngineKind.Codex, EngineKind.Antigravity, EngineKind.MinAgent),
             full.segments,
         )
+        val agyLayout = EngineUi.settingsLayout(
+            EngineKind.Antigravity,
+            EngineCapabilities.Antigravity,
+            session(SessionRef(EngineKind.Antigravity, "s-1"), minSettings, commands = true),
+        )
+        assertTrue(agyLayout.usage)
+        assertTrue(agyLayout.connectionEntry)
+        assertTrue(agyLayout.commands)
     }
 
     @Test fun `tap-to-take-back on queued messages is offered where the adapter can really withdraw`() {

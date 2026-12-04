@@ -155,4 +155,49 @@ class AntigravityAcpProtocolTest {
         assertEquals("-32601", Json.parseToJsonElement(errResp).jsonObject["error"]!!.jsonObject["code"]?.jsonPrimitive?.content)
         assertFalse(errResp.contains("\"result\""))
     }
+
+    @Test
+    fun `formatUnifiedDiff computes minimal line-level hunk diff and marks new files`() {
+        val oldLines = (1..20).joinToString("\n") { "line $it" } + "\n"
+        val newLines = (1..20).joinToString("\n") { if (it == 10) "line 10 EDITED" else "line $it" } + "\n"
+        val unified = AntigravityAcpProtocol.formatUnifiedDiff(AcpDiff("/workspace/a.kt", oldLines, newLines))
+
+        assertTrue("Must contain only the single changed removal", unified.contains("-line 10\n"))
+        assertTrue("Must contain only the single changed addition", unified.contains("+line 10 EDITED"))
+        assertFalse("Unchanged distant lines must be elided", unified.contains("line 1\n"))
+        assertFalse("Unchanged distant lines must be elided", unified.contains("line 20"))
+        assertTrue("Context around line 10 must be preserved", unified.contains(" line 9\n") && unified.contains(" line 11"))
+
+        val created = AntigravityAcpProtocol.formatUnifiedDiff(AcpDiff("/workspace/new.kt", null, "hello\nworld\n"))
+        assertTrue(created.startsWith("new file mode 100644\n--- /dev/null\n+++ b/workspace/new.kt"))
+        assertTrue(created.contains("+hello\n+world"))
+    }
+
+    @Test
+    fun `parses prompt usage, tier metadata, and encodes session mcpServers`() {
+        val promptResp = Json.parseToJsonElement(
+            """{"stopReason":"end_turn","usage":{"inputTokens":18900,"outputTokens":1170,"cachedReadTokens":31338,"cachedWriteTokens":0,"thoughtTokens":808,"totalTokens":51408}}""",
+        ).jsonObject
+        val parsed = AntigravityAcpProtocol.parsePromptResult(promptResp)
+        assertEquals("end_turn", parsed.stopReason)
+        assertEquals(18900, parsed.inputTokens)
+        assertEquals(1170, parsed.outputTokens)
+        assertEquals(31338, parsed.cachedReadTokens)
+        assertEquals(808, parsed.thoughtTokens)
+
+        val setupObj = Json.parseToJsonElement(
+            """{"sessionId":"s-9","_meta":{"antigravity":{"tier":{"name":"Google AI Ultra","id":"g1-ultra-tier"}}}}""",
+        ).jsonObject
+        assertEquals("Google AI Ultra", AntigravityAcpProtocol.parseSessionSetup(setupObj).tierName)
+
+        val newReq = AntigravityAcpProtocol.sessionNewRequest(
+            id = 2L,
+            cwd = "/workspace",
+            mcpServers = listOf(AcpMcpServer(name = "min-device", type = "http", url = "http://127.0.0.1:9999/mcp")),
+        )
+        val servers = Json.parseToJsonElement(newReq).jsonObject["params"]!!.jsonObject["mcpServers"]!!.jsonArray
+        assertEquals(1, servers.size)
+        assertEquals("min-device", servers[0].jsonObject["name"]?.jsonPrimitive?.content)
+        assertEquals("http://127.0.0.1:9999/mcp", servers[0].jsonObject["url"]?.jsonPrimitive?.content)
+    }
 }

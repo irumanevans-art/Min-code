@@ -74,6 +74,8 @@ class AntigravityRuntime(
         val authenticated: Boolean = false,
         val authStatus: AntigravityAuthStatus = AntigravityAuthStatus.UNKNOWN,
         val authDetail: String? = null,
+        val tierName: String? = null,
+        val knownModels: List<AcpSelectChoice> = emptyList(),
         val busy: Boolean = false,
         val progress: Float? = null,
         val detail: String? = null,
@@ -96,6 +98,16 @@ class AntigravityRuntime(
 
     fun rememberCwd(sessionId: String, cwd: String) {
         if (sessionId.isNotBlank() && cwd.isNotBlank()) knownCwds[sessionId] = cwd
+    }
+
+    /** 记录从真实 ACP `session/new` / `session/load` 拿到的订阅等级与可用模型列表，供开始面板与连接页直接展示。 */
+    fun recordSessionMeta(tierName: String?, models: List<AcpSelectChoice>) {
+        val cur = _status.value
+        val nextTier = tierName?.takeIf { it.isNotBlank() } ?: cur.tierName
+        val nextModels = if (models.isNotEmpty()) models else cur.knownModels
+        if (nextTier != cur.tierName || nextModels != cur.knownModels) {
+            _status.value = cur.copy(tierName = nextTier, knownModels = nextModels)
+        }
     }
 
     /** 只看二进制是否在盘上，不起 proot。供注册表可用性与启动判定快速查询。 */
@@ -130,12 +142,15 @@ class AntigravityRuntime(
             }
             else -> probeAcpAuth(config)
         }
+        val prev = _status.value
         _status.value = Status(
             installed = true,
             version = version,
             authenticated = probe.first,
             authStatus = probe.second,
             authDetail = probe.third,
+            tierName = if (probe.first) prev.tierName else null,
+            knownModels = prev.knownModels,
         )
     }
 
@@ -150,6 +165,7 @@ class AntigravityRuntime(
         val config = configOverride ?: settingsStore.current().antigravity
         val linux = workspaceRepository.linuxDir()
         ensureCaBundle(linux)
+        ensureShellIntegration(linux)
         syncSettingsFile(linux, config).getOrThrow()
         config
     }
@@ -214,6 +230,7 @@ class AntigravityRuntime(
                     },
                 )
                 ensureCaBundle(linux)
+                ensureShellIntegration(linux)
                 _status.value = _status.value.copy(busy = false, progress = 1f, detail = null, error = null)
                 refresh()
                 Result.success(installedVersion)
@@ -407,6 +424,36 @@ class AntigravityRuntime(
         runCatching {
             settingsFile.parentFile?.mkdirs()
             atomicWriteText(settingsFile, patched)
+        }
+    }
+
+    /**
+     * 让交互终端和 `!` shell 也能直接敲 `agy`：
+     * 1. 写入 `/etc/profile.d/antigravity.sh` 把 `/opt/antigravity/bin` 加入登录 shell 的 `PATH`；
+     * 2. 维护 `/usr/local/bin/agy -> /opt/antigravity/bin/agy` 软链（已有用户自装文件时不覆盖）。
+     */
+    internal fun ensureShellIntegration(linuxDir: File) {
+        runCatching {
+            val profileScript = File(linuxDir, "etc/profile.d/antigravity.sh")
+            val content = "# Managed by Min\nexport PATH=\"/opt/antigravity/bin:\$PATH\"\n"
+            val existing = profileScript.takeIf { it.isFile }?.readText(Charsets.UTF_8)
+            if (existing != content) {
+                atomicWriteText(profileScript, content)
+                profileScript.setReadable(true, false)
+            }
+        }
+        runCatching {
+            val binDir = File(linuxDir, "usr/local/bin").apply { mkdirs() }
+            val link = File(binDir, "agy").toPath()
+            val target = java.nio.file.Paths.get(ANTIGRAVITY_BIN)
+            if (Files.isSymbolicLink(link)) {
+                if (Files.readSymbolicLink(link) != target) {
+                    Files.deleteIfExists(link)
+                    Files.createSymbolicLink(link, target)
+                }
+            } else if (!Files.exists(link)) {
+                Files.createSymbolicLink(link, target)
+            }
         }
     }
 

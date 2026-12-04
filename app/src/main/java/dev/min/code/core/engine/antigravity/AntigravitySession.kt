@@ -60,6 +60,7 @@ class AntigravitySession internal constructor(
     private val searchFiles: suspend (String, Int) -> List<String> = { _, _ -> emptyList() },
     private val runLocalShell: suspend (cwd: String, command: String) -> String = { _, _ -> "Local shell unavailable" },
     private val saveDefaultModel: suspend (String) -> Unit = {},
+    private val restoreGuestFile: suspend (path: String, oldText: String?) -> Boolean = { _, _ -> false },
     private val relaunch: suspend (sessionId: String, options: AntigravitySessionManager.Options) -> Boolean = { _, _ -> false },
     private val onClosed: (String) -> Unit = {},
 ) : AgentSession {
@@ -125,11 +126,11 @@ class AntigravitySession internal constructor(
             }
         }
         is SessionCommand.Refresh -> CommandResult.Accepted
+        is SessionCommand.Revert -> revertSingle(command.toolUseId)
         is SessionCommand.WithdrawQueued,
         is SessionCommand.SetEngineOption,
         is SessionCommand.StopSubagent,
         is SessionCommand.StopTask,
-        is SessionCommand.Revert,
         is SessionCommand.SetAutoReviewer,
         is SessionCommand.SetAdvisor,
         -> CommandResult.Unsupported
@@ -288,6 +289,30 @@ class AntigravitySession internal constructor(
                 else -> relaunch(ref.id, manager.state.value.options)
             }
         }
+    }
+
+    override suspend fun hasCheckpoint(toolUseId: String): Boolean = manager.hasRevertSnapshot(toolUseId)
+
+    override suspend fun checkpointed(toolUseIds: Collection<String>): Set<String> =
+        toolUseIds.filterTo(LinkedHashSet()) { manager.hasRevertSnapshot(it) }
+
+    override suspend fun revertFile(name: String, toolUseIds: List<String>): Set<String> {
+        val reverted = LinkedHashSet<String>()
+        // 逆序（新 → 旧）还原，确保最终落回最早那次改动前的状态
+        for (id in toolUseIds.asReversed()) {
+            val entries = manager.revertSnapshotsOf(id)
+            if (entries.isEmpty()) continue
+            val allOk = entries.all { entry -> restoreGuestFile(entry.path, entry.oldText) }
+            if (allOk) reverted += id
+        }
+        return reverted
+    }
+
+    private suspend fun revertSingle(toolUseId: String): CommandResult {
+        val entries = manager.revertSnapshotsOf(toolUseId)
+        if (entries.isEmpty()) return CommandResult.Stale("No revert snapshot for $toolUseId")
+        val allOk = entries.all { entry -> restoreGuestFile(entry.path, entry.oldText) }
+        return if (allOk) CommandResult.Accepted else CommandResult.Rejected("Failed to revert file edit")
     }
 
     override suspend fun searchFiles(query: String, limit: Int): List<String> = searchFiles.invoke(query, limit)

@@ -122,8 +122,8 @@ internal object EngineUi {
             cwd = capabilities.cwdChange,
             commands = session.slashCommands.isNotEmpty(),
             usage = when (kind) {
-                EngineKind.MinAgent -> true
-                EngineKind.ClaudeCode, EngineKind.Codex, EngineKind.Antigravity -> false
+                EngineKind.MinAgent, EngineKind.Antigravity -> true
+                EngineKind.ClaudeCode, EngineKind.Codex -> false
             },
             mcp = capabilities.mcpServers,
             trust = capabilities.workspaceTrust,
@@ -131,6 +131,7 @@ internal object EngineUi {
             autoReview = capabilities.autoReview && settings.autoReview != null,
             advisor = capabilities.advisor && settings.advisor != null,
             schedule = capabilities.schedule && session.schedule != null,
+            connectionEntry = kind == EngineKind.Antigravity,
         )
     }
 }
@@ -172,6 +173,8 @@ internal data class SettingsLayout(
     /** 「定时任务」分区：清单与删除（[EngineCapabilities.schedule]，会话里有过定时任务才出现） */
     val schedule: Boolean,
     val advisor: Boolean = false,
+    /** 底部「连接与账号」直达入口（Antigravity 在通用设置面板内提供，与 Codex 面板对齐） */
+    val connectionEntry: Boolean = false,
 )
 
 @StringRes

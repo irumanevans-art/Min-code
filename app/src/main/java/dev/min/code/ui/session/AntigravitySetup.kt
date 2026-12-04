@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.min.code.R
 import dev.min.code.core.antigravity.ANTIGRAVITY_EFFORT_LEVELS
+import dev.min.code.core.antigravity.AcpSelectChoice
 import dev.min.code.core.antigravity.AntigravityAuthMode
 import dev.min.code.core.antigravity.AntigravityAuthStatus
 import dev.min.code.core.antigravity.AntigravityConfig
@@ -124,8 +125,15 @@ internal fun AntigravityStartSection(
             ) { Text(stringResource(R.string.antigravity_sign_in_google)) }
         }
     } else {
+        val readyLabel = buildString {
+            append(statusText ?: stringResource(R.string.antigravity_auth_ready))
+            runtime.tierName?.takeIf { it.isNotBlank() }?.let { tier ->
+                append(" · ")
+                append(tier)
+            }
+        }
         Text(
-            statusText ?: stringResource(R.string.antigravity_auth_ready),
+            readyLabel,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -190,6 +198,7 @@ internal fun AntigravityStartSection(
 @Composable
 internal fun AntigravityConnectionSheet(
     config: AntigravityConfig,
+    knownModels: List<AcpSelectChoice> = emptyList(),
     onSave: (AntigravityConfig) -> Unit,
     onSignInGoogle: (enterprise: Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -280,11 +289,31 @@ internal fun AntigravityConnectionSheet(
             }
 
             InkDivider(brush = true)
+            if (knownModels.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    InkChip(
+                        label = stringResource(R.string.codex_effort_default),
+                        selected = model.isBlank(),
+                        onClick = { model = "" },
+                    )
+                    knownModels.forEach { choice ->
+                        InkChip(
+                            label = choice.name,
+                            selected = model.equals(choice.id, ignoreCase = true),
+                            onClick = { model = choice.id },
+                        )
+                    }
+                }
+            }
             InkTextField(
                 value = model,
                 onValueChange = { model = it },
                 label = stringResource(R.string.antigravity_default_model),
-                placeholder = "gemini-2.5-pro",
+                placeholder = "gemini-4-neon",
                 singleLine = true,
                 monospace = true,
                 modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,7 @@
 package dev.min.code.core.antigravity
 
+import dev.min.code.core.json.int
+import dev.min.code.core.json.str
 import dev.min.code.core.rootfs.DEFAULT_CWD
 import dev.min.code.core.session.ChatItem
 import dev.min.code.core.session.SessionStatus
@@ -58,9 +60,16 @@ class AntigravitySessionManager(
     private val processLauncher: AntigravityProcessLauncher,
 ) : AutoCloseable {
 
+    data class FileRevertEntry(
+        val path: String,
+        /** `null` 表示该文件是本次工具新建的（撤销时应删除）。 */
+        val oldText: String?,
+    )
+
     data class Options(
         val cwd: String = DEFAULT_CWD,
         val additionalDirectories: List<String> = emptyList(),
+        val mcpServers: List<AcpMcpServer> = emptyList(),
         val model: String? = null,
         val effort: String? = null,
         val mode: String? = null,
@@ -70,9 +79,11 @@ class AntigravitySessionManager(
         val status: SessionStatus = SessionStatus.Idle,
         val sessionId: String? = null,
         val title: String? = null,
+        val tierName: String? = null,
         val items: List<ChatItem> = emptyList(),
         val streamingText: String = "",
         val streamingThinking: String = "",
+        val liveToolOutput: Map<String, String> = emptyMap(),
         val busy: Boolean = false,
         val turnId: String? = null,
         val turnStartedAt: Long? = null,
@@ -92,6 +103,10 @@ class AntigravitySessionManager(
         val planMarkdown: String? = null,
         val contextUsed: Int? = null,
         val contextLimit: Int? = null,
+        val lastTurnInputTokens: Int? = null,
+        val lastTurnOutputTokens: Int? = null,
+        val lastTurnCachedReadTokens: Int? = null,
+        val lastTurnThoughtTokens: Int? = null,
         val costAmount: Double? = null,
         val costCurrency: String? = null,
         val applyingSettings: Boolean = false,
@@ -102,7 +117,7 @@ class AntigravitySessionManager(
         data object Initialize : PendingRpc
         data object SessionNew : PendingRpc
         data object SessionLoad : PendingRpc
-        data class Prompt(val isSteering: Boolean) : PendingRpc
+        data class Prompt(val isSteering: Boolean, val isCompact: Boolean = false) : PendingRpc
         data class SetMode(val requestedModeId: String, val gateInitialReady: Boolean = false) : PendingRpc
         data class SetConfig(
             val configId: String,
@@ -129,6 +144,15 @@ class AntigravitySessionManager(
 
     private val pendingRpcs = mutableMapOf<String, PendingRpc>()
     private val activePromptRpcIds = LinkedHashSet<String>()
+    private val revertSnapshots = LinkedHashMap<String, LinkedHashMap<String, FileRevertEntry>>()
+
+    fun hasRevertSnapshot(toolUseId: String): Boolean = synchronized(lock) {
+        revertSnapshots[toolUseId]?.isNotEmpty() == true
+    }
+
+    fun revertSnapshotsOf(toolUseId: String): List<FileRevertEntry> = synchronized(lock) {
+        revertSnapshots[toolUseId]?.values?.toList().orEmpty()
+    }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -258,8 +282,9 @@ class AntigravitySessionManager(
             val rpcPayload = AntigravityAcpProtocol.sessionPromptRequest(reqId, sessionId, cleanText, images)
             if (!conn.writeChannel.trySend(rpcPayload).isSuccess) return false
 
+            val isCompact = cleanText.equals("/compact", ignoreCase = true) || cleanText.startsWith("/compact ", ignoreCase = true)
             cancellingTurn = false
-            pendingRpcs[reqIdStr] = PendingRpc.Prompt(isSteering = isSteering)
+            pendingRpcs[reqIdStr] = PendingRpc.Prompt(isSteering = isSteering, isCompact = isCompact)
             activePromptRpcIds.add(reqIdStr)
             val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
             _state.value = s.copy(
@@ -647,14 +672,25 @@ class AntigravitySessionManager(
                         conn.gen,
                         reqId,
                         PendingRpc.SessionLoad,
-                        AntigravityAcpProtocol.sessionLoadRequest(reqId, targetLoad, opts.cwd, opts.additionalDirectories),
+                        AntigravityAcpProtocol.sessionLoadRequest(
+                            id = reqId,
+                            sessionId = targetLoad,
+                            cwd = opts.cwd,
+                            additionalDirectories = opts.additionalDirectories,
+                            mcpServers = opts.mcpServers,
+                        ),
                     )
                 } else {
                     sendRpc(
                         conn.gen,
                         reqId,
                         PendingRpc.SessionNew,
-                        AntigravityAcpProtocol.sessionNewRequest(reqId, opts.cwd, opts.additionalDirectories),
+                        AntigravityAcpProtocol.sessionNewRequest(
+                            id = reqId,
+                            cwd = opts.cwd,
+                            additionalDirectories = opts.additionalDirectories,
+                            mcpServers = opts.mcpServers,
+                        ),
                     )
                 }
             }
@@ -691,7 +727,8 @@ class AntigravitySessionManager(
                 applyInitialNonModePreferences(conn.gen, sid)
             }
             is PendingRpc.Prompt -> {
-                val stopReason = AntigravityAcpProtocol.parsePromptStopReason(msg.result)
+                val parsed = AntigravityAcpProtocol.parsePromptResult(msg.result)
+                val stopReason = parsed.stopReason
                 val now = System.currentTimeMillis()
                 synchronized(lock) {
                     if (activeGen != conn.gen) return
@@ -703,22 +740,37 @@ class AntigravitySessionManager(
                     cancellingTurn = false
                     val s = _state.value
                     val duration = s.turnStartedAt?.let { (now - it).coerceAtLeast(0L) }
-                    val items = flushStreamingIntoItems(
+                    val hadNoAssistantReply = s.streamingText.isBlank() && s.streamingThinking.isBlank()
+                    val baseItems = flushStreamingIntoItems(
                         s.items,
                         s.streamingThinking,
                         s.streamingText,
                         durationMs = duration,
                         finishedAt = now,
                     )
+                    // 实测 /compact 正常完成时不输出正文文本，补一条简洁回执让用户明确知道上下文已压缩
+                    val items = if (kind.isCompact && stopReason != "cancelled" && hadNoAssistantReply) {
+                        val ctxNote = s.contextUsed?.let { used ->
+                            "Context compacted (${used / 1000}k tokens)."
+                        } ?: "Context compacted."
+                        baseItems + ChatItem.Note("agy-compact-${nextItemId.incrementAndGet()}", ctxNote)
+                    } else {
+                        baseItems
+                    }
                     val endKind = if (stopReason == "cancelled") AntigravityTurnEnd.Kind.Cancelled else AntigravityTurnEnd.Kind.Completed
                     _state.value = s.copy(
                         items = items,
                         streamingText = "",
                         streamingThinking = "",
+                        liveToolOutput = emptyMap(),
                         busy = false,
                         turnId = null,
                         turnStartedAt = null,
                         lastTurnDurationMs = duration,
+                        lastTurnInputTokens = parsed.inputTokens ?: s.lastTurnInputTokens,
+                        lastTurnOutputTokens = parsed.outputTokens ?: s.lastTurnOutputTokens,
+                        lastTurnCachedReadTokens = parsed.cachedReadTokens ?: s.lastTurnCachedReadTokens,
+                        lastTurnThoughtTokens = parsed.thoughtTokens ?: s.lastTurnThoughtTokens,
                         lastTurnEnd = AntigravityTurnEnd(endKind, atMs = now),
                     )
                 }
@@ -891,8 +943,11 @@ class AntigravitySessionManager(
                 }
                 is AcpSessionUpdate.ToolCallEvent -> {
                     val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+                    val updatedItems = upsertToolCall(flushed, update)
+                    val nextLiveOutput = updateLiveToolOutput(s.liveToolOutput, update)
                     _state.value = s.copy(
-                        items = upsertToolCall(flushed, update),
+                        items = updatedItems,
+                        liveToolOutput = nextLiveOutput,
                         streamingText = "",
                         streamingThinking = "",
                     )
@@ -1040,14 +1095,36 @@ class AntigravitySessionManager(
         }
     }
 
+    private fun updateLiveToolOutput(
+        current: Map<String, String>,
+        ev: AcpSessionUpdate.ToolCallEvent,
+    ): Map<String, String> {
+        val id = ev.toolCallId
+        if (id.isBlank()) return current
+        val status = mapToolStatus(ev.status, null)
+        return if (status == ChatItem.ToolCall.Status.Running) {
+            val out = ev.textOutput?.takeIf { it.isNotBlank() } ?: return current
+            current + (id to out)
+        } else {
+            if (id in current) current - id else current
+        }
+    }
+
     private fun upsertToolCall(items: List<ChatItem>, ev: AcpSessionUpdate.ToolCallEvent): List<ChatItem> {
         val toolUseId = ev.toolCallId.ifBlank { "agy-tc-${nextItemId.incrementAndGet()}" }
         val existingIdx = items.indexOfLast { it is ChatItem.ToolCall && it.toolUseId == toolUseId }
         val existing = items.getOrNull(existingIdx) as? ChatItem.ToolCall
 
         val canonicalName = canonicalToolName(ev.name ?: existing?.name, ev.kind, ev.title)
-        val mergedInput = mergeToolInput(existing?.input, ev.rawInput, ev.locations, ev.diffs, ev.title)
+        val mergedInput = mergeToolInput(existing?.input, ev.rawInput, ev.locations, ev.diffs, ev.title, canonicalName)
         val status = mapToolStatus(ev.status, existing?.status)
+        if (ev.diffs.isNotEmpty() && !replayingHistory) {
+            val perTool = revertSnapshots.getOrPut(toolUseId) { LinkedHashMap() }
+            for (d in ev.diffs) {
+                // 保留同一 toolCallId 对该路径首次见到的改动前内容，确保撤销回到编辑前原状
+                perTool.putIfAbsent(d.path, FileRevertEntry(path = d.path, oldText = d.oldText))
+            }
+        }
         val diffText = ev.diffs.takeIf { it.isNotEmpty() }
             ?.joinToString("\n") { AntigravityAcpProtocol.formatUnifiedDiff(it) }
             ?: existing?.editDiff
@@ -1072,6 +1149,7 @@ class AntigravitySessionManager(
 
     private fun applySetup(state: State, setup: AcpSessionSetup): State {
         var next = state.copy(
+            tierName = setup.tierName ?: state.tierName,
             modes = setup.availableModes.ifEmpty { state.modes },
             currentModeId = setup.currentModeId?.takeIf { it.isNotBlank() } ?: state.currentModeId,
             models = setup.availableModels.ifEmpty { state.models },
@@ -1147,7 +1225,11 @@ class AntigravitySessionManager(
                 lower in setOf("edit_file", "replace_file_content", "multi_replace_file_content", "edit") -> "Edit"
                 lower in setOf("write_file", "write_to_file", "create_file", "write") -> "Write"
                 lower in setOf("read_file", "view_file", "read") || kind == "read" -> "Read"
-                lower in setOf("grep_search", "find_by_name", "glob", "grep") || kind == "search" -> "Grep"
+                lower in setOf("find_by_name", "list_dir", "glob") -> "Glob"
+                lower in setOf("grep_search", "grep") || kind == "search" -> "Grep"
+                lower in setOf("search_web", "web_search") -> "WebSearch"
+                lower in setOf("read_url_content", "web_fetch", "fetch_url") -> "WebFetch"
+                lower in setOf("invoke_subagent", "swarm", "run_workflow", "agent", "task") -> "Agent"
                 kind == "edit" -> "Edit"
                 !rawName.isNullOrBlank() -> rawName
                 !title.isNullOrBlank() -> title
@@ -1163,19 +1245,78 @@ class AntigravitySessionManager(
                 else -> previous ?: ChatItem.ToolCall.Status.Running
             }
 
-        private fun mergeToolInput(
+        /**
+         * 将官方 `agy` 的 PascalCase 工具入参（`CommandLine`/`toolSummary`/`Path`/`StartLine`/`EndLine`/`Content`/`Target`/`Replacement` 等）
+         * 归一化为 Min 通用 `ClaudeCodeToolViews` 认识的标准字段，同时保留原始键值。
+         */
+        internal fun mergeToolInput(
             existing: JsonObject?,
             rawInput: JsonObject?,
             locations: List<String>?,
             diffs: List<AcpDiff>,
             title: String?,
+            canonicalName: String = "",
         ): JsonObject {
             val base = rawInput ?: existing ?: JsonObject(emptyMap())
-            val pathFromDiffOrLoc = diffs.firstOrNull()?.path ?: locations?.firstOrNull()
+            val pathFromInput = base.str("file_path")
+                ?: base.str("Path")
+                ?: base.str("TargetFile")
+                ?: base.str("AbsolutePath")
+                ?: diffs.firstOrNull()?.path
+                ?: locations?.firstOrNull()
             return buildJsonObject {
                 for ((k, v) in base) put(k, v)
-                if ("file_path" !in base && pathFromDiffOrLoc != null) {
-                    put("file_path", JsonPrimitive(pathFromDiffOrLoc))
+                if ("file_path" !in base && pathFromInput != null) {
+                    put("file_path", JsonPrimitive(pathFromInput))
+                }
+                when (canonicalName) {
+                    "Bash" -> {
+                        val cmd = base.str("command") ?: base.str("CommandLine")
+                        val desc = base.str("description") ?: base.str("toolSummary")
+                        if ("command" !in base && cmd != null) put("command", JsonPrimitive(cmd))
+                        if ("description" !in base && desc != null) put("description", JsonPrimitive(desc))
+                    }
+                    "Read" -> {
+                        val startLine = base.int("StartLine")
+                        val endLine = base.int("EndLine")
+                        if ("offset" !in base && startLine != null && startLine > 0) {
+                            put("offset", JsonPrimitive(startLine - 1))
+                        }
+                        if ("limit" !in base && endLine != null && endLine > 0) {
+                            val lim = if (startLine != null && startLine > 0) (endLine - startLine + 1).coerceAtLeast(1) else endLine
+                            put("limit", JsonPrimitive(lim))
+                        }
+                    }
+                    "Edit" -> {
+                        val oldStr = base.str("old_string") ?: base.str("Target") ?: base.str("TargetContent")
+                        val newStr = base.str("new_string") ?: base.str("Replacement") ?: base.str("ReplacementContent")
+                        if ("old_string" !in base && oldStr != null) put("old_string", JsonPrimitive(oldStr))
+                        if ("new_string" !in base && newStr != null) put("new_string", JsonPrimitive(newStr))
+                    }
+                    "Write" -> {
+                        val content = base.str("content") ?: base.str("Content") ?: base.str("CodeContent")
+                        if ("content" !in base && content != null) put("content", JsonPrimitive(content))
+                    }
+                    "Grep", "Glob" -> {
+                        val pattern = base.str("pattern") ?: base.str("Query") ?: base.str("Pattern")
+                        val searchPath = base.str("path") ?: base.str("SearchPath") ?: base.str("SearchDirectory") ?: base.str("DirectoryPath")
+                        if ("pattern" !in base && pattern != null) put("pattern", JsonPrimitive(pattern))
+                        if ("path" !in base && searchPath != null) put("path", JsonPrimitive(searchPath))
+                    }
+                    "WebSearch" -> {
+                        val q = base.str("query") ?: base.str("Query")
+                        if ("query" !in base && q != null) put("query", JsonPrimitive(q))
+                    }
+                    "WebFetch" -> {
+                        val u = base.str("url") ?: base.str("Url")
+                        if ("url" !in base && u != null) put("url", JsonPrimitive(u))
+                    }
+                    "Agent" -> {
+                        val role = base.str("subagent_type") ?: base.str("Role") ?: base.str("name")
+                        val desc = base.str("description") ?: base.str("Prompt") ?: base.str("brief")
+                        if ("subagent_type" !in base && role != null) put("subagent_type", JsonPrimitive(role))
+                        if ("description" !in base && desc != null) put("description", JsonPrimitive(desc.take(120)))
+                    }
                 }
                 if (base.isEmpty() && !title.isNullOrBlank()) {
                     put("description", JsonPrimitive(title))

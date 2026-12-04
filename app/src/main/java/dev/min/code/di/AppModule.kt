@@ -2,7 +2,9 @@ package dev.min.code.di
 
 import dev.min.code.AppScope
 import dev.min.code.BuildConfig
+import dev.min.code.core.antigravity.AcpMcpServer
 import dev.min.code.core.antigravity.AntigravityAuth
+import dev.min.code.core.antigravity.AntigravityConfigStore
 import dev.min.code.core.antigravity.AntigravityRuntime
 import dev.min.code.core.engine.AgentEngine
 import dev.min.code.core.engine.AgentSessionRegistry
@@ -134,6 +136,7 @@ val appModule = module {
             scope = get<AppScope>(),
         )
     }
+    single { AntigravityConfigStore { get<WorkspaceRepository>().linuxDir() } }
 
     // 设备操控：server 必须是 single —— 它持有绑定的端口和一次性 token，
     // 每 get 一次新建一个的话，写进 CLI 配置的地址和实际在听的那个就对不上了
@@ -262,6 +265,8 @@ val appModule = module {
     } bind AgentEngine::class
     single {
         val runtime: AntigravityRuntime = get()
+        val configStore: AntigravityConfigStore = get()
+        val deviceMcpServer: DeviceMcpServer = get()
         val workspace: WorkspaceRepository = get()
         val settings: SettingsStore = get()
         val scope: AppScope = get()
@@ -279,6 +284,23 @@ val appModule = module {
             drafts = get(),
             searchFiles = { query, limit -> workspace.mentionFiles(query, limit) },
             saveDefaultModel = { modelId -> settings.updateAntigravity { it.copy(model = modelId) } },
+            extraMcpServers = {
+                val enabled = settings.current().controlDevice
+                val endpoint = if (enabled) deviceMcpServer.endpoint() else null
+                if (endpoint != null) {
+                    listOf(
+                        AcpMcpServer(
+                            name = dev.min.code.core.device.DEVICE_MCP_SERVER_NAME,
+                            type = "http",
+                            url = endpoint,
+                        ),
+                    )
+                } else {
+                    emptyList()
+                }
+            },
+            restoreGuestFile = { path, oldText -> configStore.restoreGuestFile(path, oldText) },
+            onSessionReadyMeta = { tier, models -> runtime.recordSessionMeta(tier, models) },
             runLocalShell = { cwd, command ->
                 val cfg = settings.current().antigravity
                 val guestCwd = dev.min.code.core.claudecode.CwdPath.normalize(cwd)

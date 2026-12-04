@@ -1,6 +1,8 @@
 package dev.min.code.core.engine.antigravity
 
 import dev.min.code.BuildConfig
+import dev.min.code.core.antigravity.AcpMcpServer
+import dev.min.code.core.antigravity.AcpSelectChoice
 import dev.min.code.core.antigravity.AntigravityConfig
 import dev.min.code.core.antigravity.AntigravityProcessLauncher
 import dev.min.code.core.antigravity.AntigravityRuntime
@@ -62,6 +64,9 @@ class AntigravityEngine internal constructor(
         requireNotNull(runtime) { "AntigravityRuntime required" }.prepare()
     },
     private val saveDefaultModel: suspend (String) -> Unit = {},
+    private val extraMcpServers: suspend () -> List<AcpMcpServer> = { emptyList() },
+    private val restoreGuestFile: suspend (path: String, oldText: String?) -> Boolean = { _, _ -> false },
+    private val onSessionReadyMeta: (tierName: String?, models: List<AcpSelectChoice>) -> Unit = { _, _ -> },
     private val knownCwdOf: suspend (String) -> String? = { id ->
         runtime?.knownCwdOf(id) ?: runtime?.listSessions()?.firstOrNull { it.sessionId == id }?.cwd
     },
@@ -134,6 +139,7 @@ class AntigravityEngine internal constructor(
             val frozenConfig = prepareConfig()
             val merged = AntigravitySessionManager.Options(
                 cwd = CwdPath.normalize(options.cwd),
+                mcpServers = runCatching { extraMcpServers() }.getOrDefault(emptyList()),
                 model = options.modelId?.takeIf { it.isNotBlank() } ?: frozenConfig.model.takeIf { it.isNotBlank() },
                 effort = options.effortId?.takeIf { it.isNotBlank() } ?: frozenConfig.effort.takeIf { it.isNotBlank() },
                 mode = options.modeId?.takeIf { it.isNotBlank() } ?: frozenConfig.mode.takeIf { it.isNotBlank() },
@@ -154,6 +160,7 @@ class AntigravityEngine internal constructor(
                 deferred.complete(err)
                 return err
             }
+            onSessionReadyMeta(ready.tierName, ready.models)
             rememberCwd(sid, merged.cwd)
             val session = buildSession(mgr, sid)
             engineMutex.withLock {
@@ -200,6 +207,7 @@ class AntigravityEngine internal constructor(
             val cwd = knownCwdOf(id)?.takeIf { it.isNotBlank() }?.let(CwdPath::normalize) ?: DEFAULT_CWD
             val opts = AntigravitySessionManager.Options(
                 cwd = cwd,
+                mcpServers = runCatching { extraMcpServers() }.getOrDefault(emptyList()),
                 model = frozenConfig.model.takeIf { it.isNotBlank() },
                 effort = frozenConfig.effort.takeIf { it.isNotBlank() },
                 mode = frozenConfig.mode.takeIf { it.isNotBlank() },
@@ -219,6 +227,7 @@ class AntigravityEngine internal constructor(
                 deferred.complete(err)
                 return err
             }
+            onSessionReadyMeta(ready.tierName, ready.models)
             rememberCwd(id, cwd)
             val session = buildSession(mgr, id)
             engineMutex.withLock {
@@ -282,6 +291,7 @@ class AntigravityEngine internal constructor(
             searchFiles = searchFiles,
             runLocalShell = runLocalShell,
             saveDefaultModel = saveDefaultModel,
+            restoreGuestFile = restoreGuestFile,
             relaunch = { sid, nextOpts ->
                 val ok = relaunchManager(manager, sid, nextOpts)
                 if (ok) rememberCwd(sid, nextOpts.cwd)
