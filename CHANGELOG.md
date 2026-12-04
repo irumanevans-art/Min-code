@@ -4,6 +4,10 @@
 
 ## 未发布
 
+## 2.1.41-beta.1（测试版） — 2026-12-04
+
+- **修复 Antigravity CLI 下载解压失败（`Archive does not contain agy binary`）**：Google 官方 Linux 压缩包内的原生二进制名为 `antigravity`（`install.sh` 解出后再复制为 `agy`），已修正归档提取匹配 `antigravity` 与 `agy`，同时兼容裸二进制分发，并将首次 `--version` 探活超时放宽至 30 秒。
+
 ## 2.1.40-beta.1（测试版） — 2026-12-04
 
 > **测试版说明**：本版本新增 Antigravity（反重力 / `agy` CLI）引擎支持，标记为 GitHub Pre-release（不会推送给正式版自动更新）。已完成全量单元测试与协议/安全审查修复，Android 真机 proot 内的安装与登录实测尚在进行中，欢迎反馈问题。

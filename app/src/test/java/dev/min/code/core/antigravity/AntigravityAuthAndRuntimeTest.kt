@@ -119,7 +119,8 @@ class AntigravityAuthAndRuntimeTest {
         val existingBin = File(binDir, "agy").apply { writeText("OLD-WORKING-BINARY") }
         val stageDir = temp.newFolder("stage")
         val archive = File(stageDir, "agy.tar.gz")
-        val goodSha = createTarGzWithEntry(archive, "bin/agy", "NEW-AGY-BINARY-V2".toByteArray())
+        // Google 官方 Linux 压缩包内二进制名为 `antigravity`
+        val goodSha = createTarGzWithEntry(archive, "antigravity", "NEW-AGY-BINARY-V2".toByteArray())
 
         // 1. Bad SHA-512 -> fails, old binary intact
         val badHashRes = runCatching {
@@ -138,13 +139,22 @@ class AntigravityAuthAndRuntimeTest {
         assertEquals("OLD-WORKING-BINARY", existingBin.readText())
         assertTrue(binDir.listFiles().orEmpty().none { it.name.startsWith(".agy.tmp.") })
 
-        // 3. Valid archive + passing probe -> atomically replaces binary
+        // 3. Valid archive (`antigravity` entry) + passing probe -> atomically replaces binary
         val version = AntigravityRuntime.installVerifiedArchive(archive, goodSha, goodSha, binDir) {
             Result.success("agy 1.5.24")
         }
         assertEquals("agy 1.5.24", version)
         assertEquals("NEW-AGY-BINARY-V2", existingBin.readText())
         assertTrue(binDir.listFiles().orEmpty().none { it.name.startsWith(".agy.tmp.") })
+
+        // 4. Bare binary (non-tar.gz) also installs atomically
+        val rawBin = File(stageDir, "agy-raw").apply { writeText("RAW-AGY-V3") }
+        val rawSha = MessageDigest.getInstance("SHA-512").digest(rawBin.readBytes()).joinToString("") { "%02x".format(it) }
+        val rawVer = AntigravityRuntime.installVerifiedArchive(rawBin, rawSha, rawSha, binDir, isTarGz = false) {
+            Result.success("agy 1.5.25")
+        }
+        assertEquals("agy 1.5.25", rawVer)
+        assertEquals("RAW-AGY-V3", existingBin.readText())
     }
 
     @Test

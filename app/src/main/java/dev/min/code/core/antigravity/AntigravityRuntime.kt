@@ -179,7 +179,8 @@ class AntigravityRuntime(
                     ?: error("Antigravity manifest missing sha512")
 
                 _status.value = _status.value.copy(progress = 0.12f, detail = "agy $version")
-                val archiveFile = File(hostStageDir, "agy.tar.gz")
+                val isTarGz = downloadUrl.contains(".tar.gz", ignoreCase = true)
+                val archiveFile = File(hostStageDir, if (isTarGz) "agy.tar.gz" else "agy")
                 val actualSha512 = downloadWithSha512(downloadUrl, archiveFile) { frac ->
                     _status.value = _status.value.copy(progress = 0.12f + frac * 0.68f)
                 }
@@ -192,6 +193,7 @@ class AntigravityRuntime(
                     actualSha512 = actualSha512,
                     expectedSha512 = expectedSha512,
                     binDir = binDir,
+                    isTarGz = isTarGz,
                     probeCandidate = { candidateName ->
                         val guestCandidate = "/opt/antigravity/bin/$candidateName"
                         val probeRes = workspaceRepository.executeCommand(
@@ -506,11 +508,11 @@ class AntigravityRuntime(
 
     companion object {
         private const val TAG = "AntigravityRuntime"
-        private const val VERSION_TIMEOUT_MS = 15_000L
+        private const val VERSION_TIMEOUT_MS = 30_000L
         private const val PROBE_TIMEOUT_MS = 20_000L
         private const val LIST_TIMEOUT_MS = 20_000L
         private const val MAX_LIST_PAGES = 20
-        private const val MAX_BINARY_BYTES = 512L * 1024 * 1024
+        private const val MAX_BINARY_BYTES = 1024L * 1024 * 1024
 
         internal fun atomicWriteText(target: File, content: String) {
             val parent = target.parentFile ?: error("Missing parent directory for $target")
@@ -548,6 +550,7 @@ class AntigravityRuntime(
             actualSha512: String,
             expectedSha512: String,
             binDir: File,
+            isTarGz: Boolean = true,
             probeCandidate: suspend (candidateFileName: String) -> Result<String>,
         ): String {
             if (!actualSha512.equals(expectedSha512, ignoreCase = true)) {
@@ -557,7 +560,19 @@ class AntigravityRuntime(
             val candidateName = ".agy.tmp.${UUID.randomUUID()}"
             val candidate = File(binDir, candidateName)
             try {
-                extractAgyBinaryFromTarGz(archiveFile, candidate)
+                if (isTarGz) {
+                    extractAgyBinaryFromTarGz(archiveFile, candidate)
+                } else {
+                    if (archiveFile.length() <= 0L || archiveFile.length() > MAX_BINARY_BYTES) {
+                        error("Invalid agy binary size: ${archiveFile.length()}")
+                    }
+                    FileInputStream(archiveFile).use { input ->
+                        FileOutputStream(candidate).use { out ->
+                            input.copyTo(out, 64 * 1024)
+                            out.fd.sync()
+                        }
+                    }
+                }
                 if (!candidate.setReadable(true, false) || !candidate.setExecutable(true, false)) {
                     error("Failed to set executable permissions on agy binary")
                 }
@@ -570,10 +585,11 @@ class AntigravityRuntime(
         }
 
         /**
-         * 从已校验的 `.tar.gz` 归档中提取名为 `agy` 的常规文件到 [dest]。
+         * 从已校验的 `.tar.gz` 归档中提取官方二进制（Google 官方包内名为 `antigravity`，兼容 `agy`）到 [dest]。
          * 纯流式读取，不信任归档中的相对/绝对路径，也不往外部解压无关文件。
          */
         internal fun extractAgyBinaryFromTarGz(archiveFile: File, dest: File) {
+            val foundNames = mutableListOf<String>()
             GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { tar ->
                 val header = ByteArray(512)
                 var nextLongName: String? = null
@@ -600,7 +616,8 @@ class AntigravityRuntime(
 
                     val isRegular = typeFlag == '0' || typeFlag == '\u0000'
                     val baseName = fullName.substringAfterLast('/')
-                    if (isRegular && baseName == "agy" && size > 0L) {
+                    if (isRegular && foundNames.size < 10) foundNames += fullName
+                    if (isRegular && (baseName == "antigravity" || baseName == "agy") && size > 0L) {
                         if (size > MAX_BINARY_BYTES) error("agy binary exceeds size limit: $size")
                         FileOutputStream(dest).use { out ->
                             copyExact(tar, out, size)
@@ -612,7 +629,7 @@ class AntigravityRuntime(
                     skipTarPadding(tar, size)
                 }
             }
-            error("Archive does not contain agy binary")
+            error("Archive does not contain antigravity/agy binary (entries=${foundNames.joinToString()})")
         }
 
         private fun parseTarString(buf: ByteArray, offset: Int, len: Int): String {
