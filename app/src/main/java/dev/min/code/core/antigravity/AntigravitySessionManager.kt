@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,6 +146,13 @@ class AntigravitySessionManager(
     private val pendingRpcs = mutableMapOf<String, PendingRpc>()
     private val activePromptRpcIds = LinkedHashSet<String>()
     private val revertSnapshots = LinkedHashMap<String, LinkedHashMap<String, FileRevertEntry>>()
+    private var revertSnapshotChars = 0L
+
+    /** 流式正文/思考的 O(1) StringBuilder 缓冲 + 32ms 节流合并发射，避免每个 token 做 O(N²) 字符串拼接与高频重组。 */
+    private val liveTextBuf = StringBuilder()
+    private val liveThinkingBuf = StringBuilder()
+    private var streamFlushJob: Job? = null
+    private var streamDirty = false
 
     fun hasRevertSnapshot(toolUseId: String): Boolean = synchronized(lock) {
         revertSnapshots[toolUseId]?.isNotEmpty() == true
@@ -204,6 +212,11 @@ class AntigravitySessionManager(
             desiredOnReady = options
             pendingRpcs.clear()
             activePromptRpcIds.clear()
+            liveTextBuf.setLength(0)
+            liveThinkingBuf.setLength(0)
+            streamDirty = false
+            streamFlushJob?.cancel()
+            streamFlushJob = null
             replayUserBuffer.setLength(0)
             replayThoughtBuffer.setLength(0)
             replayAgentBuffer.setLength(0)
@@ -286,7 +299,8 @@ class AntigravitySessionManager(
             cancellingTurn = false
             pendingRpcs[reqIdStr] = PendingRpc.Prompt(isSteering = isSteering, isCompact = isCompact)
             activePromptRpcIds.add(reqIdStr)
-            val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+            val (curThinking, curText) = drainLiveBuffersLocked(s)
+            val flushed = flushStreamingIntoItems(s.items, curThinking, curText)
             _state.value = s.copy(
                 items = flushed + ChatItem.UserText("agy-u-${nextItemId.incrementAndGet()}", display),
                 streamingText = "",
@@ -462,12 +476,14 @@ class AntigravitySessionManager(
         if (emitClosed) {
             synchronized(lock) {
                 val s = _state.value
-                val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+                val (curThinking, curText) = drainLiveBuffersLocked(s)
+                val flushed = flushStreamingIntoItems(s.items, curThinking, curText)
                 _state.value = s.copy(
                     status = if (s.status == SessionStatus.Idle) SessionStatus.Idle else SessionStatus.Closed,
                     items = flushed,
                     streamingText = "",
                     streamingThinking = "",
+                    liveToolOutput = emptyMap(),
                     busy = false,
                     turnId = null,
                     turnStartedAt = null,
@@ -545,7 +561,8 @@ class AntigravitySessionManager(
                 return
             }
             val s = _state.value
-            val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+            val (curThinking, curText) = drainLiveBuffersLocked(s)
+            val flushed = flushStreamingIntoItems(s.items, curThinking, curText)
             val reason = ioError ?: s.errorMessage ?: "agy process exited (exit=$exitCode)"
             val end = if (s.busy) {
                 AntigravityTurnEnd(AntigravityTurnEnd.Kind.EngineExited, reason)
@@ -559,6 +576,7 @@ class AntigravitySessionManager(
                 items = flushed,
                 streamingText = "",
                 streamingThinking = "",
+                liveToolOutput = emptyMap(),
                 busy = false,
                 turnId = null,
                 turnStartedAt = null,
@@ -575,16 +593,24 @@ class AntigravitySessionManager(
     private fun drainStderr(conn: Connection) {
         runCatching {
             BufferedReader(InputStreamReader(conn.process.errorStream, Charsets.UTF_8)).use { reader ->
+                val batch = ArrayList<String>(16)
                 while (activeGen == conn.gen) {
-                    val line = reader.readLine() ?: break
-                    if (line.isBlank()) continue
+                    val first = reader.readLine() ?: break
+                    if (first.isNotBlank()) batch.add(first)
+                    while (batch.size < 16 && reader.ready()) {
+                        val next = reader.readLine() ?: break
+                        if (next.isNotBlank()) batch.add(next)
+                    }
+                    if (batch.isEmpty()) continue
                     synchronized(lock) {
                         if (activeGen != conn.gen) return
-                        val s = _state.value
-                        _state.value = s.copy(
-                            items = appendProcessOutputLine(s.items, line, "agy-err-${nextItemId.incrementAndGet()}"),
-                        )
+                        var items = _state.value.items
+                        for (line in batch) {
+                            items = appendProcessOutputLine(items, line, "agy-err-${nextItemId.incrementAndGet()}")
+                        }
+                        _state.value = _state.value.copy(items = items)
                     }
+                    batch.clear()
                 }
             }
         }
@@ -739,12 +765,13 @@ class AntigravitySessionManager(
                     }
                     cancellingTurn = false
                     val s = _state.value
+                    val (curThinking, curText) = drainLiveBuffersLocked(s)
                     val duration = s.turnStartedAt?.let { (now - it).coerceAtLeast(0L) }
-                    val hadNoAssistantReply = s.streamingText.isBlank() && s.streamingThinking.isBlank()
+                    val hadNoAssistantReply = curText.isBlank() && curThinking.isBlank()
                     val baseItems = flushStreamingIntoItems(
                         s.items,
-                        s.streamingThinking,
-                        s.streamingText,
+                        curThinking,
+                        curText,
                         durationMs = duration,
                         finishedAt = now,
                     )
@@ -825,7 +852,8 @@ class AntigravitySessionManager(
             if (activeGen != conn.gen) return
             val s = _state.value
             val now = System.currentTimeMillis()
-            val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+            val (curThinking, curText) = drainLiveBuffersLocked(s)
+            val flushed = flushStreamingIntoItems(s.items, curThinking, curText)
             when (kind) {
                 PendingRpc.Initialize, PendingRpc.SessionNew, PendingRpc.SessionLoad -> {
                     replayingHistory = false
@@ -916,7 +944,8 @@ class AntigravitySessionManager(
             when (update) {
                 is AcpSessionUpdate.UserMessageChunk -> {
                     if (update.text.isNotEmpty()) {
-                        val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+                        val (curThinking, curText) = drainLiveBuffersLocked(s)
+                        val flushed = flushStreamingIntoItems(s.items, curThinking, curText)
                         _state.value = s.copy(
                             items = flushed + ChatItem.UserText("agy-u-${nextItemId.incrementAndGet()}", update.text),
                             streamingText = "",
@@ -926,23 +955,44 @@ class AntigravitySessionManager(
                 }
                 is AcpSessionUpdate.AgentMessageChunk -> {
                     if (update.text.isNotEmpty()) {
-                        val items = if (s.streamingThinking.isNotEmpty()) {
-                            s.items + ChatItem.Thinking("agy-th-${nextItemId.incrementAndGet()}", s.streamingThinking)
-                        } else s.items
-                        _state.value = s.copy(
-                            items = items,
-                            streamingThinking = "",
-                            streamingText = s.streamingText + update.text,
-                        )
+                        var nextItems = s.items
+                        if (liveThinkingBuf.isNotEmpty()) {
+                            nextItems = nextItems + ChatItem.Thinking("agy-th-${nextItemId.incrementAndGet()}", liveThinkingBuf.toString())
+                            liveThinkingBuf.setLength(0)
+                            liveTextBuf.append(update.text)
+                            streamDirty = false
+                            streamFlushJob?.cancel()
+                            streamFlushJob = null
+                            _state.value = s.copy(
+                                items = nextItems,
+                                streamingThinking = "",
+                                streamingText = liveTextBuf.toString(),
+                            )
+                        } else {
+                            val wasEmpty = liveTextBuf.isEmpty()
+                            liveTextBuf.append(update.text)
+                            if (wasEmpty) {
+                                _state.value = s.copy(streamingText = liveTextBuf.toString())
+                            } else {
+                                scheduleStreamFlushLocked(gen)
+                            }
+                        }
                     }
                 }
                 is AcpSessionUpdate.AgentThoughtChunk -> {
                     if (update.text.isNotEmpty()) {
-                        _state.value = s.copy(streamingThinking = s.streamingThinking + update.text)
+                        val wasEmpty = liveThinkingBuf.isEmpty()
+                        liveThinkingBuf.append(update.text)
+                        if (wasEmpty) {
+                            _state.value = s.copy(streamingThinking = liveThinkingBuf.toString())
+                        } else {
+                            scheduleStreamFlushLocked(gen)
+                        }
                     }
                 }
                 is AcpSessionUpdate.ToolCallEvent -> {
-                    val flushed = flushStreamingIntoItems(s.items, s.streamingThinking, s.streamingText)
+                    val (curThinking, curText) = drainLiveBuffersLocked(s)
+                    val flushed = flushStreamingIntoItems(s.items, curThinking, curText)
                     val updatedItems = upsertToolCall(flushed, update)
                     val nextLiveOutput = updateLiveToolOutput(s.liveToolOutput, update)
                     _state.value = s.copy(
@@ -1095,6 +1145,34 @@ class AntigravitySessionManager(
         }
     }
 
+    private fun scheduleStreamFlushLocked(gen: Long) {
+        streamDirty = true
+        if (streamFlushJob?.isActive == true) return
+        streamFlushJob = scope.launch {
+            delay(STREAM_FLUSH_INTERVAL_MS)
+            synchronized(lock) {
+                if (activeGen != gen || !streamDirty) return@synchronized
+                streamDirty = false
+                val s = _state.value
+                _state.value = s.copy(
+                    streamingText = liveTextBuf.toString(),
+                    streamingThinking = liveThinkingBuf.toString(),
+                )
+            }
+        }
+    }
+
+    private fun drainLiveBuffersLocked(s: State): Pair<String, String> {
+        streamDirty = false
+        streamFlushJob?.cancel()
+        streamFlushJob = null
+        val thinking = if (liveThinkingBuf.isNotEmpty()) liveThinkingBuf.toString() else s.streamingThinking
+        val text = if (liveTextBuf.isNotEmpty()) liveTextBuf.toString() else s.streamingText
+        liveThinkingBuf.setLength(0)
+        liveTextBuf.setLength(0)
+        return thinking to text
+    }
+
     private fun updateLiveToolOutput(
         current: Map<String, String>,
         ev: AcpSessionUpdate.ToolCallEvent,
@@ -1103,8 +1181,9 @@ class AntigravitySessionManager(
         if (id.isBlank()) return current
         val status = mapToolStatus(ev.status, null)
         return if (status == ChatItem.ToolCall.Status.Running) {
-            val out = ev.textOutput?.takeIf { it.isNotBlank() } ?: return current
-            current + (id to out)
+            val raw = ev.textOutput?.takeIf { it.isNotBlank() } ?: return current
+            val clipped = if (raw.length > MAX_LIVE_TOOL_OUTPUT_CHARS) raw.takeLast(MAX_LIVE_TOOL_OUTPUT_CHARS) else raw
+            current + (id to clipped)
         } else {
             if (id in current) current - id else current
         }
@@ -1119,11 +1198,7 @@ class AntigravitySessionManager(
         val mergedInput = mergeToolInput(existing?.input, ev.rawInput, ev.locations, ev.diffs, ev.title, canonicalName)
         val status = mapToolStatus(ev.status, existing?.status)
         if (ev.diffs.isNotEmpty() && !replayingHistory) {
-            val perTool = revertSnapshots.getOrPut(toolUseId) { LinkedHashMap() }
-            for (d in ev.diffs) {
-                // 保留同一 toolCallId 对该路径首次见到的改动前内容，确保撤销回到编辑前原状
-                perTool.putIfAbsent(d.path, FileRevertEntry(path = d.path, oldText = d.oldText))
-            }
+            recordRevertSnapshotsLocked(toolUseId, ev.diffs)
         }
         val diffText = ev.diffs.takeIf { it.isNotEmpty() }
             ?.joinToString("\n") { AntigravityAcpProtocol.formatUnifiedDiff(it) }
@@ -1206,8 +1281,34 @@ class AntigravitySessionManager(
         ok
     }
 
+    private fun recordRevertSnapshotsLocked(toolUseId: String, diffs: List<AcpDiff>) {
+        val perTool = revertSnapshots.getOrPut(toolUseId) { LinkedHashMap() }
+        for (d in diffs) {
+            // 跳过超大单文件快照（> 1 MB），避免堆内存飙升
+            if ((d.oldText?.length ?: 0) > MAX_SINGLE_SNAPSHOT_CHARS) continue
+            if (d.path !in perTool) {
+                perTool[d.path] = FileRevertEntry(path = d.path, oldText = d.oldText)
+                revertSnapshotChars += (d.oldText?.length ?: 0).toLong()
+            }
+        }
+        // 按最老优先淘汰超出条数或总字符上限的历史快照，防止长会话内存无界增长
+        val it = revertSnapshots.entries.iterator()
+        while (it.hasNext() && (revertSnapshots.size > MAX_REVERT_SNAPSHOT_TOOLS || revertSnapshotChars > MAX_REVERT_SNAPSHOT_CHARS)) {
+            val oldest = it.next()
+            if (oldest.key == toolUseId) break
+            val freed = oldest.value.values.sumOf { (it.oldText?.length ?: 0).toLong() }
+            revertSnapshotChars = (revertSnapshotChars - freed).coerceAtLeast(0L)
+            it.remove()
+        }
+    }
+
     companion object {
         const val HANDSHAKE_TIMEOUT_MS = 45_000L
+        private const val STREAM_FLUSH_INTERVAL_MS = 32L
+        private const val MAX_LIVE_TOOL_OUTPUT_CHARS = 8_192
+        internal const val MAX_REVERT_SNAPSHOT_TOOLS = 40
+        internal const val MAX_REVERT_SNAPSHOT_CHARS = 2L * 1024 * 1024
+        private const val MAX_SINGLE_SNAPSHOT_CHARS = 512 * 1024
 
         private fun reapProcess(proc: Process) {
             runCatching { proc.outputStream.close() }

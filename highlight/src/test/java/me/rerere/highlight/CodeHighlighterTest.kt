@@ -77,6 +77,15 @@ class CodeHighlighterTest {
     @Test
     fun `empty input yields no tokens`() {
         assertTrue(highlighter.highlight("", "json").isEmpty())
+        assertEquals(emptyList<HighlightToken>(), highlighter.peekCached("", "json"))
+    }
+
+    @Test
+    fun `peekCached returns null before highlight and returns cached tokens afterwards`() {
+        val code = "val answer = 42\nprintln(answer)"
+        assertEquals(null, highlighter.peekCached(code, "kotlin"))
+        val highlighted = highlighter.highlight(code, "kotlin")
+        assertEquals(highlighted, highlighter.peekCached(code, "kotlin"))
     }
 
     private fun assertToken(tokens: List<HighlightToken>, content: String, type: String) {

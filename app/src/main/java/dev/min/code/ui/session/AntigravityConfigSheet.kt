@@ -215,7 +215,7 @@ private fun AntigravityMcpSection(
                         name = name.trim(),
                         type = if (isHttp) AntigravityConfigStore.TYPE_HTTP else AntigravityConfigStore.TYPE_STDIO,
                         command = command.trim(),
-                        args = argsText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() },
+                        args = argsText.trim().split(ARGS_WHITESPACE_REGEX).filter { it.isNotEmpty() },
                         url = url.trim(),
                         env = cur.env,
                         headers = cur.headers,
@@ -451,3 +451,5 @@ private fun AntigravityAccountQuickSection(
         modifier = Modifier.fillMaxWidth(),
     ) { Text(stringResource(R.string.antigravity_connection_open)) }
 }
+
+private val ARGS_WHITESPACE_REGEX = Regex("\\s+")

@@ -278,12 +278,21 @@ class SessionListVM(
     )
 
     init {
-        // Min 的索引在会话事件之后异步更新：会话的回合起落时重列一次，标题、条数、「中断」标记才跟得上。
-        // Codex 的 rollout 也是回合里落盘的，同样重列（新建的会话要等第一轮才有文件）
+        // 按引擎独立防抖重列：哪个引擎的活跃态变了只重列那个引擎，绝不在 Min/Codex 变动时把 258 MB 的 Antigravity proot 进程拉起来
         viewModelScope.launch {
-            agents.live.map { list -> list.filter { it.ref.engine != EngineKind.ClaudeCode }.map { it.ref to it.busy } }
+            agents.live.map { list -> list.filter { it.ref.engine == EngineKind.MinAgent }.map { it.ref to it.busy } }
                 .distinctUntilChanged().debounce(MIN_RELIST_DEBOUNCE_MS)
-                .collect { reloadMin(); reloadCodex(); reloadAntigravity() }
+                .collect { reloadMin() }
+        }
+        viewModelScope.launch {
+            agents.live.map { list -> list.filter { it.ref.engine == EngineKind.Codex }.map { it.ref to it.busy } }
+                .distinctUntilChanged().debounce(MIN_RELIST_DEBOUNCE_MS)
+                .collect { reloadCodex() }
+        }
+        viewModelScope.launch {
+            agents.live.map { list -> list.filter { it.ref.engine == EngineKind.Antigravity }.map { it.ref to it.busy } }
+                .distinctUntilChanged().debounce(ANTIGRAVITY_RELIST_DEBOUNCE_MS)
+                .collect { reloadAntigravity() }
         }
     }
 
@@ -522,5 +531,6 @@ class SessionListVM(
 
     private companion object {
         const val MIN_RELIST_DEBOUNCE_MS = 400L
+        const val ANTIGRAVITY_RELIST_DEBOUNCE_MS = 1_500L
     }
 }

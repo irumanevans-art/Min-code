@@ -475,10 +475,12 @@ object AntigravityAcpProtocol {
 
     fun parseInitializeResult(result: JsonObject): AcpInitializeResult {
         val caps = result.obj("agentCapabilities")
+        val agentVersion = result.obj("agentInfo")?.str("version")?.takeIf { it.isNotBlank() }
         return AcpInitializeResult(
             protocolVersion = result.int("protocolVersion") ?: 0,
             loadSession = caps?.bool("loadSession") ?: false,
             supportsImage = caps?.obj("promptCapabilities")?.bool("image") ?: false,
+            agentVersion = agentVersion,
         )
     }
 
@@ -749,6 +751,7 @@ data class AcpInitializeResult(
     val protocolVersion: Int,
     val loadSession: Boolean,
     val supportsImage: Boolean,
+    val agentVersion: String? = null,
 )
 
 data class AcpSessionListPage(

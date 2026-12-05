@@ -1055,14 +1055,33 @@ private fun SessionContent(
     val candidateIds = remember(session.items, capabilities.rewind) { undoCandidates(session.items, includeSubagents = capabilities.rewind) }
     var snapshotted by remember(activeKey) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(candidateIds) { snapshotted = actions.checkpointed(candidateIds) }
-    val changed = remember(session.items, snapshotted, transcriptLabels) {
-        changedFiles(
-            session.items,
-            canUndo = { it.toolUseId in snapshotted },
-            // 老会话回放里没有 tool_use_result，Edit / Write 卡的 editDiff 是空的：按入参现算
-            fallbackDiff = { boundedDiffOf(it.name, it.input, transcriptLabels) },
-        )
+    val syncChanged = remember(session.items, snapshotted, transcriptLabels) {
+        if (session.items.size <= 60) {
+            changedFiles(
+                session.items,
+                canUndo = { it.toolUseId in snapshotted },
+                // 老会话回放里没有 tool_use_result，Edit / Write 卡的 editDiff 是空的：按入参现算
+                fallbackDiff = { boundedDiffOf(it.name, it.input, transcriptLabels) },
+            )
+        } else {
+            null
+        }
     }
+    var lastChanged by remember(activeKey) { mutableStateOf(syncChanged.orEmpty()) }
+    LaunchedEffect(activeKey, session.items, snapshotted, transcriptLabels) {
+        if (syncChanged != null) {
+            lastChanged = syncChanged
+        } else {
+            lastChanged = withContext(Dispatchers.Default) {
+                changedFiles(
+                    session.items,
+                    canUndo = { it.toolUseId in snapshotted },
+                    fallbackDiff = { boundedDiffOf(it.name, it.input, transcriptLabels) },
+                )
+            }
+        }
+    }
+    val changed = syncChanged ?: lastChanged
     val changedLabels = rememberChangedFilesLabels()
     // onUndo 不在组合里跑，文件名兜底在这里取好
     val fallbackFileName = stringResource(R.string.changed_files_fallback_name)
@@ -1141,17 +1160,26 @@ private fun SessionContent(
     val bottomReserve = with(density) { bottomChromePx.toDp() }
     val frost = rememberFrostState()
     // 挂着权限请求时，那张卡要显示成「等你批准」而不是转圈（见 [LocalAwaitingToolUseId]）
-    val awaitingToolUseId = awaitingToolUseId(
-        items = session.items,
-        pendingToolName = session.headInteraction?.awaitedToolName,
-        pendingToolUseId = session.headInteraction?.toolUseId,
-    )
+    val awaitingToolUseId = remember(session.items, session.headInteraction) {
+        awaitingToolUseId(
+            items = session.items,
+            pendingToolName = session.headInteraction?.awaitedToolName,
+            pendingToolUseId = session.headInteraction?.toolUseId,
+        )
+    }
+    val openSubagent = remember(activeKey) { { toolUseId: String -> selectedAgent = toolUseId } }
+    val revertToolCall = remember(actions, activeKey) {
+        { id: String -> actions.revertToolCall(id) { undoneIds = undoneIds + id } }
+    }
+    val canRevertToolCall = remember(snapshotted) {
+        { id: String -> id in snapshotted }
+    }
 
     CompositionLocalProvider(
         LocalFrost provides frost,
         LocalAwaitingToolUseId provides awaitingToolUseId,
         LocalFreshEntries provides freshEntries,
-        LocalOpenSubagent provides { toolUseId: String -> selectedAgent = toolUseId },
+        LocalOpenSubagent provides openSubagent,
         LocalRewindActions provides (if (capabilities.rewind) vm.extras.rewindActions else null),
         LocalWithdrawQueued provides (if (EngineUi.tapToWithdraw(capabilities, session.ref.engine)) actions.withdrawQueued else null),
     ) {
@@ -1177,7 +1205,20 @@ private fun SessionContent(
                 bottom = bottomReserve,
             ),
         ) {
-                itemsIndexed(blocks, key = { _, block -> block.key }) { index, block ->
+                itemsIndexed(
+                    blocks,
+                    key = { _, block -> block.key },
+                    contentType = { index, block ->
+                        when (block) {
+                            is TranscriptBlock.Single -> block.item::class
+                            is TranscriptBlock.Work -> if (manualExpanded[block.key] ?: (session.busy && index == lastIndex)) {
+                                "work-expanded"
+                            } else {
+                                "work-collapsed"
+                            }
+                        }
+                    },
+                ) { index, block ->
                     val isFirst = index == 0
                     // 有流式内容时最后一条不是尾巴，轨道要继续往下延伸
                     val isLast = index == lastIndex && !streaming && !showLiveTurn
@@ -1200,13 +1241,13 @@ private fun SessionContent(
                             live = session.busy && index == lastIndex,
                             manualExpanded = manualExpanded,
                             labels = transcriptLabels,
-                            onRevert = { id -> actions.revertToolCall(id) { undoneIds = undoneIds + id } },
-                            canRevert = { it in snapshotted },
+                            onRevert = revertToolCall,
+                            canRevert = canRevertToolCall,
                         )
                     }
                 }
                 if (streaming) {
-                    item(key = "streaming") {
+                    item(key = "streaming", contentType = "streaming") {
                         // 整页只有这里和下面的当前轮进度逐 token 读完整状态
                         val live = stream.value
                         Column {
@@ -1231,7 +1272,7 @@ private fun SessionContent(
                     }
                 }
                 if (showLiveTurn) {
-                    item(key = "live-turn") {
+                    item(key = "live-turn", contentType = "live-turn") {
                         // 流式内容一落成正式条目，这一行就接着出现在尾部 —— 长出来，
                         // 别把"思考完了"那一刻变成整行往下一跳
                         GrowIn(enabled = true) {

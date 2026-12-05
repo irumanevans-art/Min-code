@@ -91,7 +91,9 @@ fun HighlightCodeBlock(
     // 覆盖不随 code 重置（remember 不带 key）：流式追加时别把你切好的状态抖回去
     var wrapOverride by remember { mutableStateOf<Boolean?>(null) }
     val wrapped = wrapOverride ?: wrap
-    val shown = if (expanded) code else lines.take(COLLAPSE_LINES).joinToString("\n")
+    val shown = remember(expanded, code, lines) {
+        if (expanded) code else lines.take(COLLAPSE_LINES).joinToString("\n")
+    }
     val textStyle = style ?: TextStyle(fontSize = 12.sp, lineHeight = 17.sp)
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, InkMotion.spatial(), label = "chevron")
 

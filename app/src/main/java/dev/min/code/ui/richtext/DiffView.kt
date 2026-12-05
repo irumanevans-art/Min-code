@@ -71,6 +71,8 @@ fun DiffView(
     val lines = remember(allLines, maxLines) { allLines.take(maxLines) }
     val truncated = allLines.size - lines.size
     val palette = MaterialTheme.sea
+    val addBg = remember(palette) { palette.bamboo.copy(alpha = 0.12f) }
+    val delBg = remember(palette) { palette.vermilion.copy(alpha = 0.12f) }
 
     Column(
         modifier = modifier
@@ -82,7 +84,7 @@ fun DiffView(
             .padding(vertical = 4.dp),
     ) {
         lines.fastForEach { line ->
-            DiffLine(line, palette)
+            DiffLine(line, palette, addBg, delBg)
         }
         if (truncated > 0) {
             Text(
@@ -98,7 +100,12 @@ fun DiffView(
 }
 
 @Composable
-private fun DiffLine(line: String, palette: SeaPalette) {
+private fun DiffLine(
+    line: String,
+    palette: SeaPalette,
+    addBg: Color,
+    delBg: Color,
+) {
     val (textColor, background) = when {
         line.startsWith("+++") || line.startsWith("---") ->
             MaterialTheme.colorScheme.onSurfaceVariant to Color.Transparent
@@ -107,10 +114,10 @@ private fun DiffLine(line: String, palette: SeaPalette) {
             palette.sea to Color.Transparent
 
         line.startsWith("+") ->
-            palette.bamboo to palette.bamboo.copy(alpha = 0.12f)
+            palette.bamboo to addBg
 
         line.startsWith("-") ->
-            palette.vermilion to palette.vermilion.copy(alpha = 0.12f)
+            palette.vermilion to delBg
 
         else ->
             MaterialTheme.colorScheme.onSurface to Color.Transparent

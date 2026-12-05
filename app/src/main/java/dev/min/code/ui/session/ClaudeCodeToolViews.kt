@@ -301,11 +301,12 @@ internal fun toolSummary(name: String, input: JsonObject, labels: TranscriptLabe
 
         else -> input.entries.firstOrNull()?.let { (k, v) -> "$k: ${v.asStringOrNull() ?: v}" } ?: ""
     }
-    return raw.replace(Regex("\\s+"), " ").trim().take(120)
+    return raw.replace(WHITESPACE_REGEX, " ").trim().take(120)
 }
 
 /** 摘要各段之间的分隔符 */
 private const val SEP = " · "
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 /** 折叠态右侧那个小角标：diff 给 `+12 −3`，其它给结果行数 */
 internal fun toolBadge(item: ChatItem.ToolCall, labels: TranscriptLabels): String? = when {

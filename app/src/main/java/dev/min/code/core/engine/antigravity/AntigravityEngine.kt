@@ -161,6 +161,7 @@ class AntigravityEngine internal constructor(
                 return err
             }
             onSessionReadyMeta(ready.tierName, ready.models)
+            runtime?.invalidateSessionListCache()
             rememberCwd(sid, merged.cwd)
             val session = buildSession(mgr, sid)
             engineMutex.withLock {

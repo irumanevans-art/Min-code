@@ -87,9 +87,22 @@ class AntigravityRuntime(
     val status: StateFlow<Status> = _status.asStateFlow()
 
     private val installMutex = Mutex()
+    private val refreshMutex = Mutex()
+    private val listMutex = Mutex()
     private val settingsLock = Any()
     private val caLock = Any()
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** CA 证书导出在进程生命周期内只需成功落盘一次（文件仍在即跳过 150+ AndroidCAStore 导出与 fsync）。 */
+    @Volatile
+    private var caBundleSyncedPath: String? = null
+
+    /** 避免每次回合结束或多次刷抽屉时连续拉起 258 MB `agy` proot 进程：TTL 缓存 + 并发合并。 */
+    @Volatile
+    private var cachedSessions: List<AcpSessionInfoItem>? = null
+
+    @Volatile
+    private var cachedSessionsAtMs: Long = 0L
 
     /** 缓存列表见过的 `sessionId -> cwd`，避免翻页后按 ID 打开回落到默认目录。 */
     private val knownCwds = ConcurrentHashMap<String, String>()
@@ -98,6 +111,11 @@ class AntigravityRuntime(
 
     fun rememberCwd(sessionId: String, cwd: String) {
         if (sessionId.isNotBlank() && cwd.isNotBlank()) knownCwds[sessionId] = cwd
+    }
+
+    /** 显式失效会话列表缓存（创建/删除会话后调用）。 */
+    fun invalidateSessionListCache() {
+        cachedSessionsAtMs = 0L
     }
 
     /** 记录从真实 ACP `session/new` / `session/load` 拿到的订阅等级与可用模型列表，供开始面板与连接页直接展示。 */
@@ -117,42 +135,54 @@ class AntigravityRuntime(
 
     /**
      * 刷新安装版本与认证状态。
+     * 通过 [refreshMutex] 串行合并并发刷新，并在 Google 账号模式下复用单次 ACP `initialize` 同时获取版本与认证状态，
+     * 避免连续拉起两个 258 MB `agy` proot 进程造成卡顿。
      */
     suspend fun refresh() = withContext(Dispatchers.IO) {
-        val config = settingsStore.current().antigravity
-        val installed = isInstalled()
-        if (!installed) {
-            _status.value = Status(installed = false, authStatus = AntigravityAuthStatus.UNKNOWN)
-            return@withContext
-        }
-        val env = antigravityEnv(config)
-        val version = runCatching {
-            workspaceRepository.executeCommand(
-                id = workspaceId,
-                command = "${antigravityUnsetPrefix(config.authMode)}; $ANTIGRAVITY_BIN --version",
-                timeoutMillis = VERSION_TIMEOUT_MS,
-                env = env,
-            ).stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
-        }.getOrNull()
-
-        val probe: Triple<Boolean, AntigravityAuthStatus, String?> = when {
-            config.authMode.usesApiKey -> {
-                if (config.hasApiCredentials()) Triple(true, AntigravityAuthStatus.READY, null)
-                else Triple(false, AntigravityAuthStatus.API_KEY_MISSING, null)
+        refreshMutex.withLock {
+            val config = settingsStore.current().antigravity
+            val installed = isInstalled()
+            if (!installed) {
+                _status.value = Status(installed = false, authStatus = AntigravityAuthStatus.UNKNOWN)
+                return@withLock
             }
-            else -> probeAcpAuth(config)
+            val prev = _status.value
+            if (config.authMode.usesApiKey) {
+                val version = prev.version ?: fetchCliVersion(config)
+                val ready = config.hasApiCredentials()
+                _status.value = Status(
+                    installed = true,
+                    version = version,
+                    authenticated = ready,
+                    authStatus = if (ready) AntigravityAuthStatus.READY else AntigravityAuthStatus.API_KEY_MISSING,
+                    authDetail = null,
+                    tierName = null,
+                    knownModels = prev.knownModels,
+                )
+            } else {
+                val probe = probeAcpAuth(config)
+                val version = probe.agentVersion?.let { "agy $it" } ?: prev.version ?: fetchCliVersion(config)
+                _status.value = Status(
+                    installed = true,
+                    version = version,
+                    authenticated = probe.authenticated,
+                    authStatus = probe.authStatus,
+                    authDetail = probe.detail,
+                    tierName = if (probe.authenticated) prev.tierName else null,
+                    knownModels = prev.knownModels,
+                )
+            }
         }
-        val prev = _status.value
-        _status.value = Status(
-            installed = true,
-            version = version,
-            authenticated = probe.first,
-            authStatus = probe.second,
-            authDetail = probe.third,
-            tierName = if (probe.first) prev.tierName else null,
-            knownModels = prev.knownModels,
-        )
     }
+
+    private suspend fun fetchCliVersion(config: AntigravityConfig): String? = runCatching {
+        workspaceRepository.executeCommand(
+            id = workspaceId,
+            command = "${antigravityUnsetPrefix(config.authMode)}; $ANTIGRAVITY_BIN --version",
+            timeoutMillis = VERSION_TIMEOUT_MS,
+            env = antigravityEnv(config),
+        ).stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+    }.getOrNull()
 
     /**
      * 准备启动会话所需的环境（返回此次会话应冻结使用的不可变 [AntigravityConfig]）。
@@ -308,38 +338,56 @@ class AntigravityRuntime(
 
     /**
      * 通过短命 `agy acp --stdio` 分页拉取全部已保存会话（跟踪 `nextCursor`，防重复游标死循环）。
+     * 内置 [SESSION_LIST_CACHE_TTL_MS] TTL 缓存与 [listMutex] 并发合并，避免每轮结束重复拉起 258 MB proot 进程。
      */
-    suspend fun listSessions(): List<AcpSessionInfoItem> = withContext(Dispatchers.IO) {
+    suspend fun listSessions(forceRefresh: Boolean = false): List<AcpSessionInfoItem> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext emptyList()
-        val config = runCatching { prepare() }.getOrElse { return@withContext emptyList() }
-        runCatching {
-            ShortLivedAcpSession.run(
-                timeoutMs = LIST_TIMEOUT_MS,
-                clientVersion = BuildConfig.VERSION_NAME,
-                launch = { launchAcpServer(config) },
-            ) { acp ->
-                acp.initialize().getOrThrow()
-                val all = mutableListOf<AcpSessionInfoItem>()
-                val seenIds = HashSet<String>()
-                val seenCursors = HashSet<String>()
-                var cursor: String? = null
-                repeat(MAX_LIST_PAGES) {
-                    val pageResp = acp.call { id -> AntigravityAcpProtocol.sessionListRequest(id, cursor = cursor) }
-                        as? AcpIncoming.RpcResult ?: return@run all
-                    val page = AntigravityAcpProtocol.parseSessionListPage(pageResp.result)
-                    for (item in page.sessions) {
-                        if (seenIds.add(item.sessionId)) {
-                            all += item
-                            rememberCwd(item.sessionId, item.cwd)
-                        }
-                    }
-                    val next = page.nextCursor
-                    if (next == null || !seenCursors.add(next)) return@run all
-                    cursor = next
-                }
-                all
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            cachedSessions?.takeIf { now - cachedSessionsAtMs < SESSION_LIST_CACHE_TTL_MS }?.let { return@withContext it }
+        }
+        listMutex.withLock {
+            val insideNow = System.currentTimeMillis()
+            if (!forceRefresh) {
+                cachedSessions?.takeIf { insideNow - cachedSessionsAtMs < SESSION_LIST_CACHE_TTL_MS }?.let { return@withLock it }
             }
-        }.getOrDefault(emptyList())
+            val config = runCatching { prepare() }.getOrElse { return@withLock cachedSessions.orEmpty() }
+            val fetched = runCatching {
+                ShortLivedAcpSession.run(
+                    timeoutMs = LIST_TIMEOUT_MS,
+                    clientVersion = BuildConfig.VERSION_NAME,
+                    launch = { launchAcpServer(config) },
+                ) { acp ->
+                    acp.initialize().getOrThrow()
+                    val all = mutableListOf<AcpSessionInfoItem>()
+                    val seenIds = HashSet<String>()
+                    val seenCursors = HashSet<String>()
+                    var cursor: String? = null
+                    repeat(MAX_LIST_PAGES) {
+                        val pageResp = acp.call { id -> AntigravityAcpProtocol.sessionListRequest(id, cursor = cursor) }
+                            as? AcpIncoming.RpcResult ?: return@run all
+                        val page = AntigravityAcpProtocol.parseSessionListPage(pageResp.result)
+                        for (item in page.sessions) {
+                            if (seenIds.add(item.sessionId)) {
+                                all += item
+                                rememberCwd(item.sessionId, item.cwd)
+                            }
+                        }
+                        val next = page.nextCursor
+                        if (next == null || !seenCursors.add(next)) return@run all
+                        cursor = next
+                    }
+                    all
+                }
+            }.getOrNull()
+            if (fetched != null) {
+                cachedSessions = fetched
+                cachedSessionsAtMs = System.currentTimeMillis()
+                fetched
+            } else {
+                cachedSessions.orEmpty()
+            }
+        }
     }
 
     /** 删除一条已保存的 Antigravity 会话（调用官方 `agy conversations clean <id> --yes`）。 */
@@ -355,6 +403,8 @@ class AntigravityRuntime(
         )
         if (res.exitCode == 0) {
             knownCwds.remove(sessionId)
+            cachedSessions = cachedSessions?.filterNot { it.sessionId == sessionId }
+            invalidateSessionListCache()
             true
         } else {
             false
@@ -375,12 +425,19 @@ class AntigravityRuntime(
         return dir
     }
 
-    private suspend fun probeAcpAuth(config: AntigravityConfig): Triple<Boolean, AntigravityAuthStatus, String?> {
+    private data class AcpAuthProbeResult(
+        val authenticated: Boolean,
+        val authStatus: AntigravityAuthStatus,
+        val detail: String?,
+        val agentVersion: String? = null,
+    )
+
+    private suspend fun probeAcpAuth(config: AntigravityConfig): AcpAuthProbeResult {
         val linux = workspaceRepository.linuxDir()
         ensureCaBundle(linux)
         val syncRes = syncSettingsFile(linux, config)
         if (syncRes.isFailure) {
-            return Triple(false, AntigravityAuthStatus.SETTINGS_CORRUPT, syncRes.exceptionOrNull()?.message)
+            return AcpAuthProbeResult(false, AntigravityAuthStatus.SETTINGS_CORRUPT, syncRes.exceptionOrNull()?.message)
         }
         return try {
             ShortLivedAcpSession.run(
@@ -390,24 +447,34 @@ class AntigravityRuntime(
             ) { acp ->
                 val init = acp.initialize()
                 if (init.isFailure) {
-                    return@run Triple(false, AntigravityAuthStatus.PROBE_FAILED, init.exceptionOrNull()?.message)
+                    return@run AcpAuthProbeResult(false, AntigravityAuthStatus.PROBE_FAILED, init.exceptionOrNull()?.message)
                 }
+                val ver = init.getOrNull()?.agentVersion
                 when (val resp = acp.call { id -> AntigravityAcpProtocol.sessionListRequest(id) }) {
-                    is AcpIncoming.RpcResult -> Triple(true, AntigravityAuthStatus.READY, null)
+                    is AcpIncoming.RpcResult -> {
+                        // 顺带复用这次 session/list 结果刷新会话缓存，免得抽屉再拉一遍进程
+                        val page = AntigravityAcpProtocol.parseSessionListPage(resp.result)
+                        if (page.nextCursor == null) {
+                            page.sessions.forEach { rememberCwd(it.sessionId, it.cwd) }
+                            cachedSessions = page.sessions
+                            cachedSessionsAtMs = System.currentTimeMillis()
+                        }
+                        AcpAuthProbeResult(true, AntigravityAuthStatus.READY, null, ver)
+                    }
                     is AcpIncoming.RpcError -> {
                         if (resp.code == AntigravityAcpProtocol.ERROR_AUTH_REQUIRED) {
-                            Triple(false, AntigravityAuthStatus.NOT_LOGGED_IN, null)
+                            AcpAuthProbeResult(false, AntigravityAuthStatus.NOT_LOGGED_IN, null, ver)
                         } else {
-                            Triple(false, AntigravityAuthStatus.PROBE_FAILED, resp.message)
+                            AcpAuthProbeResult(false, AntigravityAuthStatus.PROBE_FAILED, resp.message, ver)
                         }
                     }
-                    else -> Triple(false, AntigravityAuthStatus.PROBE_FAILED, acp.stderrSummary().takeIf { it.isNotBlank() })
+                    else -> AcpAuthProbeResult(false, AntigravityAuthStatus.PROBE_FAILED, acp.stderrSummary().takeIf { it.isNotBlank() }, ver)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Triple(false, AntigravityAuthStatus.PROBE_FAILED, e.message)
+            AcpAuthProbeResult(false, AntigravityAuthStatus.PROBE_FAILED, e.message)
         }
     }
 
@@ -461,8 +528,12 @@ class AntigravityRuntime(
      * 合并 Ubuntu 系统 CA（若有）与 Android 信任根（`AndroidCAStore`）到专用文件 `/etc/ssl/certs/min-antigravity-ca.crt`，
      * 原子写入，避免系统自带 bundle 掩盖 Android 企业根证书或半截写入残留。
      */
-    internal fun ensureCaBundle(linuxDir: File): Boolean = synchronized(caLock) {
+    internal fun ensureCaBundle(linuxDir: File, force: Boolean = false): Boolean = synchronized(caLock) {
         val target = File(linuxDir, ANTIGRAVITY_CA_BUNDLE.removePrefix("/"))
+        val targetPath = target.absolutePath
+        if (!force && caBundleSyncedPath == targetPath && target.isFile && target.length() > 0L) {
+            return@synchronized true
+        }
         val androidPems = runCatching { exportAndroidCaPems() }.getOrDefault(emptyList())
         val systemBundle = File(linuxDir, "etc/ssl/certs/ca-certificates.crt")
             .takeIf { it.isFile && it.length() > 0L }
@@ -481,6 +552,7 @@ class AntigravityRuntime(
         runCatching {
             target.parentFile?.mkdirs()
             atomicWriteText(target, combined)
+            caBundleSyncedPath = targetPath
             true
         }.getOrDefault(false)
     }
@@ -558,6 +630,7 @@ class AntigravityRuntime(
         private const val VERSION_TIMEOUT_MS = 30_000L
         private const val PROBE_TIMEOUT_MS = 20_000L
         private const val LIST_TIMEOUT_MS = 20_000L
+        private const val SESSION_LIST_CACHE_TTL_MS = 30_000L
         private const val MAX_LIST_PAGES = 20
         private const val MAX_BINARY_BYTES = 1024L * 1024 * 1024
 

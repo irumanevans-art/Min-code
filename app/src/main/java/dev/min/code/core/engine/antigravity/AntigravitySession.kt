@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -80,13 +81,23 @@ class AntigravitySession internal constructor(
 
     internal fun snapshot(): AgentSessionState = fresh()
 
-    override val state: StateFlow<AgentSessionState> = combine(manager.state, externals) { s, ctx ->
+    // 与 ClaudeCodeSession 同口径：剥掉逐 token 变化的流式字段再判等，流式输出期间 AntigravityStateMapper.map() 降为 0 次调用，
+    // 彻底消除每秒 50~200 次整条会话状态重算与 GC 抖动。
+    override val state: StateFlow<AgentSessionState> = combine(
+        manager.state.map(::withoutLiveStream).distinctUntilChanged(),
+        externals,
+    ) { s, ctx ->
         AntigravityStateMapper.map(ref, s, ctx)
     }.stateIn(scope, SharingStarted.Eagerly, fresh())
 
     override val stream: StateFlow<LiveStream> = manager.state
         .map(AntigravityStateMapper::mapLive)
+        .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, AntigravityStateMapper.mapLive(manager.state.value))
+
+    private fun withoutLiveStream(s: AntigravitySessionManager.State): AntigravitySessionManager.State =
+        if (s.streamingText.isEmpty() && s.streamingThinking.isEmpty() && s.liveToolOutput.isEmpty()) s
+        else s.copy(streamingText = "", streamingThinking = "", liveToolOutput = emptyMap())
 
     private val _signals = MutableSharedFlow<SessionSignal>(extraBufferCapacity = 4)
     override val signals: SharedFlow<SessionSignal> = _signals.asSharedFlow()

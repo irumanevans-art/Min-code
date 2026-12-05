@@ -371,4 +371,65 @@ class AntigravitySessionManagerTest {
             manager.close()
         }
     }
+
+    @Test
+    fun `burst streaming chunks flush losslessly and cap live tool output and revert snapshots`() = runBlocking {
+        val proc = FakeAcpProcess()
+        val finishTurnGate = java.util.concurrent.CountDownLatch(1)
+        proc.startLoop { line, send ->
+            if (handleHandshake(line, send)) return@startLoop
+            val obj = Json.parseToJsonElement(line).jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content ?: return@startLoop
+            if (obj["method"]?.jsonPrimitive?.content == "session/prompt") {
+                // 1) Burst 150 tiny thought chunks + 150 tiny text chunks (exercising StringBuilder + 32ms coalescer)
+                repeat(150) { i ->
+                    send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"t$i "}}}}""")
+                }
+                repeat(150) { i ->
+                    send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"m$i "}}}}""")
+                }
+                // 2) Oversized live tool output (20 KB -> must stay capped <= 8192 + prefix while running)
+                val bigOut = "x".repeat(20_000)
+                send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-big","title":"Run log","kind":"execute","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"$bigOut"}}]}}}""")
+                // 3) 45 edit tool calls with snapshots -> LRU cap (40) must evict oldest
+                repeat(45) { idx ->
+                    send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-edit-$idx","title":"Edit f$idx.kt","kind":"edit","status":"completed","content":[{"type":"diff","path":"/workspace/f$idx.kt","oldText":"old-$idx","newText":"new-$idx"}]}}}""")
+                }
+                // Wait until test asserts liveToolOutput cap before completing turn
+                finishTurnGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+            }
+        }
+
+        val manager = AntigravitySessionManager(processLauncher = { proc })
+        try {
+            manager.startNew(AntigravitySessionManager.Options(cwd = "/workspace"))
+            waitUntil { manager.state.value.status == SessionStatus.Running }
+
+            assertTrue(manager.sendPrompt("Burst test"))
+            waitUntil { manager.state.value.liveToolOutput["tc-big"] != null }
+            val bigLive = manager.state.value.liveToolOutput["tc-big"]
+            assertTrue("live tool output must be capped", bigLive != null && bigLive.length <= 8_210)
+
+            finishTurnGate.countDown()
+            waitUntil { !manager.state.value.busy && manager.state.value.lastTurnEnd != null }
+
+            val st = manager.state.value
+            val expectedThought = (0 until 150).joinToString("") { "t$it " }
+            val expectedText = (0 until 150).joinToString("") { "m$it " }
+            assertEquals(expectedThought, st.items.filterIsInstance<ChatItem.Thinking>().single().text)
+            assertEquals(expectedText, st.items.filterIsInstance<ChatItem.AssistantText>().single().text)
+            assertTrue("streaming buffers must be empty after turn end", st.streamingText.isEmpty() && st.streamingThinking.isEmpty())
+            assertTrue("liveToolOutput must be cleared on turn end", st.liveToolOutput.isEmpty())
+
+            val allEditIds = (0 until 45).map { "tc-edit-$it" }
+            val kept = allEditIds.filter { manager.hasRevertSnapshot(it) }
+            assertEquals("LRU snapshot cache must cap at 40 entries", 40, kept.size)
+            assertTrue("newest snapshot must be retained", "tc-edit-44" in kept)
+            assertTrue("oldest snapshot must be evicted", "tc-edit-0" !in kept)
+        } finally {
+            finishTurnGate.countDown()
+            manager.close()
+        }
+    }
 }

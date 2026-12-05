@@ -60,6 +60,9 @@ internal val LOCAL_SLASH_HANDLERS = mapOf(
  */
 internal data class ActiveSlashToken(val startIndex: Int, val query: String)
 
+private val SLASH_WHITESPACE_REGEX = Regex("\\s+")
+private val FABLE_MODEL_REGEX = Regex("(?i)^fable[- ]?(\\d+)(?:[.]?(\\d+))?$")
+
 internal fun activeSlashToken(input: String): ActiveSlashToken? {
     if (input.isEmpty() || input.last().isWhitespace()) return null
     val lastSpace = input.lastIndexOfAny(charArrayOf(' ', '\t', '\n', '\r'))
@@ -67,7 +70,7 @@ internal fun activeSlashToken(input: String): ActiveSlashToken? {
     if (input[tokenStart] != '/') return null
     // 前缀若非空，每个前导词都必须是 `/xxx` 才允许链式补全（避免正文里敲 `/foo/bar` 弹命令菜单）
     if (tokenStart > 0) {
-        val prefixTokens = input.substring(0, tokenStart).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val prefixTokens = input.substring(0, tokenStart).trim().split(SLASH_WHITESPACE_REGEX).filter { it.isNotEmpty() }
         if (prefixTokens.any { !it.startsWith("/") || it.length < 2 }) return null
     }
     val query = input.substring(tokenStart + 1)
@@ -142,7 +145,7 @@ internal fun resolveSlashModel(
     }?.id ?: run {
         // 没打开过模型面板时列表可能还没拉取；Fable 的公开 canonical id 有稳定格式，
         // 先给 CLI 一个可用的固定版本入口。
-        Regex("(?i)^fable[- ]?(\\d+)(?:[.]?(\\d+))?$").matchEntire(base)?.let { match ->
+        FABLE_MODEL_REGEX.matchEntire(base)?.let { match ->
             "claude-fable-${match.groupValues[1]}" +
                 match.groupValues[2].takeIf { it.isNotBlank() }?.let { "-$it" }.orEmpty()
         }

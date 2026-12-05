@@ -503,13 +503,30 @@ internal fun ThinkingEntry(
  *
  * 滚动只在 [streaming] 时跑。跑完的思考停在最新一行上，不再动。
  */
+/**
+ * O(末尾单行) 反向扫描最后一条非空行并 trim，避免对数万字思考流逐帧 `lineSequence()` 全串扫描。
+ */
+internal fun lastNonBlankLine(text: String): String {
+    var end = text.length - 1
+    while (end >= 0 && text[end].isWhitespace()) end--
+    if (end < 0) return ""
+    var start = end
+    while (start > 0) {
+        val prev = text[start - 1]
+        if (prev == '\n' || prev == '\r') break
+        start--
+    }
+    while (start < end && text[start].isWhitespace()) start++
+    return text.substring(start, end + 1)
+}
+
 @Composable
 private fun ThinkingTail(
     text: String,
     streaming: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val line = remember(text) { text.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty() }
+    val line = remember(text) { lastNonBlankLine(text) }
     if (line.isEmpty()) return
     val style = MaterialTheme.typography.bodySmall
     val color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
@@ -587,9 +604,11 @@ internal fun CollapsedWorkEntry(
     isLast: Boolean,
     onExpand: () -> Unit,
 ) {
-    val failed = items.any {
-        it is ChatItem.ToolCall &&
-            it.status == ChatItem.ToolCall.Status.Error
+    val failed = remember(items) {
+        items.any {
+            it is ChatItem.ToolCall &&
+                it.status == ChatItem.ToolCall.Status.Error
+        }
     }
     TranscriptEntry(
         marker = if (failed) RailMarker.Cross else RailMarker.SquareOutline,
@@ -756,9 +775,10 @@ internal fun ProcessOutputEntry(
             Chevron(expanded = expanded, contentDescription = stringResource(if (expanded) R.string.transcript_output_collapse else R.string.transcript_output_expand))
         }
         AnimatedVisibility(visible = expanded, enter = InkMotion.expand, exit = InkMotion.collapse) {
+            val joinedLines = remember(item.lines) { item.lines.joinToString("\n") }
             SelectionContainer {
                 Text(
-                    text = item.lines.joinToString("\n"),
+                    text = joinedLines,
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = JetbrainsMono,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -840,8 +860,10 @@ internal fun ToolEntry(
             // 这里**不放工具图标**：轨道标记已经编码了状态，右边的工具名又用文字说了一遍
             // 它是什么。一个 360dp 的行放不下四样东西，图标是其中信息量最低的那个，
             // 去掉它把宽度让给摘要——摘要才是"不展开也知道在干什么"的关键。
+            val displayName = remember(item.name) { toolDisplayName(item.name) }
+            val summary = remember(item.name, item.input, labels) { toolSummary(item.name, item.input, labels) }
             Text(
-                text = toolDisplayName(item.name),
+                text = displayName,
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = JetbrainsMono,
                 color = if (item.isError) MaterialTheme.colorScheme.error
@@ -849,7 +871,7 @@ internal fun ToolEntry(
                 maxLines = 1,
             )
             Text(
-                text = toolSummary(item.name, item.input, labels),
+                text = summary,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = JetbrainsMono,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
