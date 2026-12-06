@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.min.code.ui.richtext.SelectableScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -638,7 +638,7 @@ private fun ToolResultText(item: ChatItem.ToolCall) {
 
 @Composable
 private fun MonoText(text: String, isError: Boolean = false) {
-    SelectionContainer {
+    SelectableScope {
         Text(
             text = text,
             fontFamily = JetbrainsMono,

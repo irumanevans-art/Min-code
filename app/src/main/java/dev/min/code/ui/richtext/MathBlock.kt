@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +48,7 @@ internal fun MathBlock(source: String, modifier: Modifier = Modifier) {
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         ) {
-            SelectionContainer {
+            SelectableScope {
                 Text(
                     text = source,
                     fontFamily = JetbrainsMono,
@@ -59,6 +59,8 @@ internal fun MathBlock(source: String, modifier: Modifier = Modifier) {
                 )
             }
         }
-        CopyAction(text = source, description = stringResource(R.string.md_copy_math), showLabel = false)
+        DisableSelection {
+            CopyAction(text = source, description = stringResource(R.string.md_copy_math), showLabel = false)
+        }
     }
 }

@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -146,6 +147,7 @@ import dev.min.code.ui.components.SectionTitle
 import dev.min.code.ui.nav.LocalNavController
 import dev.min.code.ui.nav.Screen
 import dev.min.code.ui.preview.LocalPreviewPane
+import dev.min.code.ui.richtext.AutoScrollSelectionContainer
 import dev.min.code.ui.viewer.ArtifactViewerPane
 import dev.min.code.ui.viewer.FeedbackDraftPane
 import dev.min.code.ui.viewer.ViewerInbox
@@ -1194,6 +1196,14 @@ private fun SessionContent(
         ) {
             BlankPage(starting = session.status == SessionStatus.Starting)
         }
+        AutoScrollSelectionContainer(
+            scrollableState = listState,
+            topInsetPx = { topChromePx.toFloat() },
+            bottomInsetPx = { bottomChromePx.toFloat() },
+            resetKey = activeKey,
+            onAutoScroll = { follow.detach() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1248,42 +1258,48 @@ private fun SessionContent(
                 }
                 if (streaming) {
                     item(key = "streaming", contentType = "streaming") {
-                        // 整页只有这里和下面的当前轮进度逐 token 读完整状态
-                        val live = stream.value
-                        Column {
-                            if (live.thinking.isNotBlank()) {
-                                ThinkingEntry(
-                                    text = live.thinking,
-                                    id = "streaming-thinking",
-                                    isFirst = blocks.isEmpty(),
-                                    isLast = live.text.isBlank() && !showLiveTurn,
-                                    streaming = true,
-                                )
-                            }
-                            if (live.text.isNotBlank()) {
-                                AssistantEntry(
-                                    text = live.text,
-                                    isFirst = false,
-                                    isLast = !showLiveTurn,
-                                    streaming = true,
-                                )
+                        // 流式输出期禁用选区注册，避免与外层 SelectionContainer 并发排序冲突
+                        DisableSelection {
+                            // 整页只有这里和下面的当前轮进度逐 token 读完整状态
+                            val live = stream.value
+                            Column {
+                                if (live.thinking.isNotBlank()) {
+                                    ThinkingEntry(
+                                        text = live.thinking,
+                                        id = "streaming-thinking",
+                                        isFirst = blocks.isEmpty(),
+                                        isLast = live.text.isBlank() && !showLiveTurn,
+                                        streaming = true,
+                                    )
+                                }
+                                if (live.text.isNotBlank()) {
+                                    AssistantEntry(
+                                        text = live.text,
+                                        isFirst = false,
+                                        isLast = !showLiveTurn,
+                                        streaming = true,
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 if (showLiveTurn) {
                     item(key = "live-turn", contentType = "live-turn") {
-                        // 流式内容一落成正式条目，这一行就接着出现在尾部 —— 长出来，
-                        // 别把"思考完了"那一刻变成整行往下一跳
-                        GrowIn(enabled = true) {
-                            LiveTurnEntry(
-                                session = liveSession.value,
-                                isFirst = blocks.isEmpty() && !streaming,
-                                isLast = true,
-                            )
+                        DisableSelection {
+                            // 流式内容一落成正式条目，这一行就接着出现在尾部 —— 长出来，
+                            // 别把"思考完了"那一刻变成整行往下一跳
+                            GrowIn(enabled = true) {
+                                LiveTurnEntry(
+                                    session = liveSession.value,
+                                    isFirst = blocks.isEmpty() && !streaming,
+                                    isLast = true,
+                                )
+                            }
                         }
                     }
                 }
+        }
         }
         // 子 agent 视图：一张纸盖在主会话流上。主列表一直在底下、状态不动，所以选回 main 时
         // 滚动位置原样还在；在两个子 agent 之间切换是淡入淡出

@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.min.code.ui.richtext.AutoScrollSelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -307,7 +307,12 @@ private fun OutputPane(shell: BackgroundTask, readOutput: suspend (BackgroundTas
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
-        SelectionContainer {
+        AutoScrollSelectionContainer(
+            scrollableState = vertical,
+            resetKey = shell.id,
+            onAutoScroll = { follow = false },
+            edgeZone = 48.dp,
+        ) {
             Text(
                 text,
                 fontFamily = JetbrainsMono,

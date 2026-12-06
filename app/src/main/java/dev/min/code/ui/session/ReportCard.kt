@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +28,7 @@ import dev.min.code.R
 import dev.min.code.core.engine.min.reportStatusRes
 import dev.min.code.core.session.ChatItem
 import dev.min.code.ui.richtext.MarkdownBlock
+import dev.min.code.ui.richtext.SelectableScope
 import dev.min.code.ui.theme.InkMotion
 import dev.min.code.ui.theme.JetbrainsMono
 import dev.min.code.ui.theme.sea
@@ -94,18 +95,20 @@ internal fun AgentReportEntry(item: ChatItem.AgentReport, isFirst: Boolean, isLa
             }
         }
         if (item.body.isNotBlank()) {
-            Text(
-                stringResource(if (expanded) R.string.agent_report_collapse else R.string.agent_report_expand),
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(vertical = 2.dp),
-            )
+            DisableSelection {
+                Text(
+                    stringResource(if (expanded) R.string.agent_report_collapse else R.string.agent_report_expand),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .padding(vertical = 2.dp),
+                )
+            }
             AnimatedVisibility(visible = expanded, enter = InkMotion.expand, exit = InkMotion.collapse) {
-                SelectionContainer { MarkdownBlock(content = item.body, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) }
+                SelectableScope { MarkdownBlock(content = item.body, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) }
             }
         }
     }

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -105,22 +105,24 @@ fun HighlightCodeBlock(
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .animateContentSize(InkMotion.spatial()),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = language.ifBlank { "text" },
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = JetbrainsMono,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.weight(1f))
-            WidthToggle(wrapped = wrapped, onToggle = { wrapOverride = !wrapped })
-            CopyAction(text = code, description = stringResource(R.string.common_copy_code))
+        DisableSelection {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = language.ifBlank { "text" },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetbrainsMono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                WidthToggle(wrapped = wrapped, onToggle = { wrapOverride = !wrapped })
+                CopyAction(text = code, description = stringResource(R.string.common_copy_code))
+            }
         }
         val bodyScroll = if (wrapped) Modifier else Modifier.horizontalScroll(rememberScrollState())
         Box(
@@ -129,7 +131,7 @@ fun HighlightCodeBlock(
                 .then(bodyScroll)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            SelectionContainer {
+            SelectableScope {
                 CodeHighlightText(
                     code = shown,
                     language = language,
@@ -143,28 +145,30 @@ fun HighlightCodeBlock(
             }
         }
         if (lines.size > COLLAPSE_LINES) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = HugeIcons.ArrowDown01,
-                    contentDescription = null,
+            DisableSelection {
+                Row(
                     modifier = Modifier
-                        .size(12.dp)
-                        .rotate(chevron),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.size(4.dp))
-                Text(
-                    text = if (expanded) stringResource(R.string.common_collapse) else stringResource(R.string.common_more_lines, lines.size - COLLAPSE_LINES),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.ArrowDown01,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(12.dp)
+                            .rotate(chevron),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = if (expanded) stringResource(R.string.common_collapse) else stringResource(R.string.common_more_lines, lines.size - COLLAPSE_LINES),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

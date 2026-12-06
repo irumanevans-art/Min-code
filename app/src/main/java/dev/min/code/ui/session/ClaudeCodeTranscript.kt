@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -73,6 +73,7 @@ import dev.min.code.R
 import dev.min.code.core.claudecode.SUBAGENT_TOOLS
 import dev.min.code.ui.components.InkSpinner
 import dev.min.code.ui.richtext.MarkdownBlock
+import dev.min.code.ui.richtext.SelectableScope
 import dev.min.code.ui.theme.InkMotion
 import dev.min.code.ui.theme.JetbrainsMono
 import dev.min.code.ui.theme.MinKai
@@ -303,15 +304,17 @@ internal fun UserEntry(
         // 排队中：帧已经交给 CLI 了，但要等它跑完当前这一小步才会被插进对话。
         // 说出来才不会以为它已经在跑了 —— 上一步还占着，它得等。
         if (queued) {
-            Text(
-                text = stringResource(if (withdraw != null) R.string.session_queued_withdraw else R.string.session_queued),
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 3.dp),
-            )
+            DisableSelection {
+                Text(
+                    text = stringResource(if (withdraw != null) R.string.session_queued_withdraw else R.string.session_queued),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp),
+                )
+            }
         }
         // 说给子 agent 的话不是直连：等它下一步才递进去，或经主会话转交。说清楚，免得以为它当场就听见了
-        handoff?.let { HandoffLabel(it) }
+        handoff?.let { DisableSelection { HandoffLabel(it) } }
         // 贴轨道那一角 4 dp：气泡是从那粒海里长出来的。其余 14 dp。
         // Column 给子项的是横向撑满的约束。外层 Box 把 min 松开，
         // wrapContentWidth 让 Row 按字宽收，widthIn 封顶并允许长句换行。
@@ -340,7 +343,7 @@ internal fun UserEntry(
                         modifier = Modifier.padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
                     )
                 }
-                if (rewindActions != null) bubble() else SelectionContainer { bubble() }
+                if (rewindActions != null) DisableSelection { bubble() } else SelectableScope { bubble() }
                 if (rewindActions != null && rewindId != null) {
                     val clipboard = LocalClipboardManager.current
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -381,13 +384,17 @@ internal fun AssistantEntry(
         active = streaming,
     ) {
         if (streaming) {
-            MarkdownBlock(content = text, modifier = Modifier.fillMaxWidth(), streaming = true)
+            DisableSelection {
+                MarkdownBlock(content = text, modifier = Modifier.fillMaxWidth(), streaming = true)
+            }
         } else {
-            SelectionContainer {
+            SelectableScope {
                 MarkdownBlock(content = text, modifier = Modifier.fillMaxWidth())
             }
             if (durationMs != null || outputTokens != null || finishedAt != null) {
-                AssistantReceipt(durationMs = durationMs, outputTokens = outputTokens, finishedAt = finishedAt)
+                DisableSelection {
+                    AssistantReceipt(durationMs = durationMs, outputTokens = outputTokens, finishedAt = finishedAt)
+                }
             }
         }
     }
@@ -441,39 +448,41 @@ internal fun ThinkingEntry(
     ) {
         // 折叠开关只挂在标题行上，不再挂整条 —— 正文可以选中之后，
         // "点一下正文就把整块收起来"会让人根本没法读完一段长思考
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded },
-        ) {
-            // 思考落定时标题从「思考中」换成「思考 · N 字」：交叉淡出，不是一帧换字
-            Crossfade(
-                targetState = if (streaming) stringResource(R.string.transcript_thinking_live)
-                else stringResource(R.string.transcript_thinking_done, text.length),
-                animationSpec = InkMotion.effect(),
-                label = "thinkingLabel",
-            ) { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+        DisableSelection {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+            ) {
+                // 思考落定时标题从「思考中」换成「思考 · N 字」：交叉淡出，不是一帧换字
+                Crossfade(
+                    targetState = if (streaming) stringResource(R.string.transcript_thinking_live)
+                    else stringResource(R.string.transcript_thinking_done, text.length),
+                    animationSpec = InkMotion.effect(),
+                    label = "thinkingLabel",
+                ) { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                // 折叠时最新一行跟在标题后面，和标题共用这一行的高度：
+                // 思考从"生成中"落到"已完成"时行高不变，不会先冒出三行再缩回去
+                if (!expanded) {
+                    ThinkingTail(
+                        text = text,
+                        streaming = streaming,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Chevron(expanded = expanded, contentDescription = stringResource(if (expanded) R.string.transcript_thinking_collapse else R.string.transcript_thinking_expand))
             }
-            // 折叠时最新一行跟在标题后面，和标题共用这一行的高度：
-            // 思考从"生成中"落到"已完成"时行高不变，不会先冒出三行再缩回去
-            if (!expanded) {
-                ThinkingTail(
-                    text = text,
-                    streaming = streaming,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            Chevron(expanded = expanded, contentDescription = stringResource(if (expanded) R.string.transcript_thinking_collapse else R.string.transcript_thinking_expand))
         }
         AnimatedVisibility(
             visible = expanded,
@@ -488,7 +497,7 @@ internal fun ThinkingEntry(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (streaming) body() else SelectionContainer { body() }
+            if (streaming) DisableSelection { body() } else SelectableScope { body() }
         }
     }
 }
@@ -617,27 +626,29 @@ internal fun CollapsedWorkEntry(
         tone = if (failed) RailTone.Error else RailTone.Ink,
         modifier = Modifier.clickable(onClick = onExpand),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = workBlockSummary(items),
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = JetbrainsMono,
-                color = if (failed) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                HugeIcons.ArrowDown01,
-                contentDescription = stringResource(R.string.transcript_work_expand),
-                modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        DisableSelection {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = workBlockSummary(items),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetbrainsMono,
+                    color = if (failed) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    HugeIcons.ArrowDown01,
+                    contentDescription = stringResource(R.string.transcript_work_expand),
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -713,25 +724,27 @@ internal fun TranscriptBlockEntry(
 @Composable
 internal fun CollapseWorkFooter(isLast: Boolean, onCollapse: () -> Unit) {
     TranscriptEntry(marker = RailMarker.None, isFirst = false, isLast = isLast) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .clip(MaterialTheme.shapes.small)
-                .clickable(onClick = onCollapse)
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-        ) {
-            Icon(
-                HugeIcons.ArrowUp01,
-                contentDescription = null,
-                modifier = Modifier.size(13.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = stringResource(R.string.transcript_work_collapse),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        DisableSelection {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onCollapse)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                Icon(
+                    HugeIcons.ArrowUp01,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.transcript_work_collapse),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -752,31 +765,33 @@ internal fun ProcessOutputEntry(
     if (item.lines.isEmpty()) return
     var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
     TranscriptEntry(marker = RailMarker.Dash, isFirst = isFirst, isLast = isLast) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded },
-        ) {
-            Text(
-                text = stringResource(R.string.transcript_output, item.lines.size) +
-                    if (item.dropped > 0) {
-                        stringResource(R.string.transcript_output_dropped, item.dropped)
-                    } else {
-                        ""
-                    },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Chevron(expanded = expanded, contentDescription = stringResource(if (expanded) R.string.transcript_output_collapse else R.string.transcript_output_expand))
+        DisableSelection {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+            ) {
+                Text(
+                    text = stringResource(R.string.transcript_output, item.lines.size) +
+                        if (item.dropped > 0) {
+                            stringResource(R.string.transcript_output_dropped, item.dropped)
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Chevron(expanded = expanded, contentDescription = stringResource(if (expanded) R.string.transcript_output_collapse else R.string.transcript_output_expand))
+            }
         }
         AnimatedVisibility(visible = expanded, enter = InkMotion.expand, exit = InkMotion.collapse) {
             val joinedLines = remember(item.lines) { item.lines.joinToString("\n") }
-            SelectionContainer {
+            SelectableScope {
                 Text(
                     text = joinedLines,
                     style = MaterialTheme.typography.labelSmall,
@@ -798,7 +813,7 @@ internal fun NoteEntry(text: String, isError: Boolean, isFirst: Boolean, isLast:
         tone = if (isError) RailTone.Error else RailTone.Ink,
     ) {
         // 报错信息尤其需要能复制出去搜——这一条几乎从不是给人"读"的，是给人"查"的
-        SelectionContainer {
+        SelectableScope {
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
@@ -850,59 +865,61 @@ internal fun ToolEntry(
             else -> RailTone.Ink
         },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded },
-        ) {
-            // 这里**不放工具图标**：轨道标记已经编码了状态，右边的工具名又用文字说了一遍
-            // 它是什么。一个 360dp 的行放不下四样东西，图标是其中信息量最低的那个，
-            // 去掉它把宽度让给摘要——摘要才是"不展开也知道在干什么"的关键。
-            val displayName = remember(item.name) { toolDisplayName(item.name) }
-            val summary = remember(item.name, item.input, labels) { toolSummary(item.name, item.input, labels) }
-            Text(
-                text = displayName,
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = JetbrainsMono,
-                color = if (item.isError) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = JetbrainsMono,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (awaiting) {
-                // 这一格平时是转圈或角标，等待时换成一句话。手机上人常常切出去再回来，
-                // 回来时满屏都在转，分不清哪张卡是在等自己 —— 这里必须直说
+        DisableSelection {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+            ) {
+                // 这里**不放工具图标**：轨道标记已经编码了状态，右边的工具名又用文字说了一遍
+                // 它是什么。一个 360dp 的行放不下四样东西，图标是其中信息量最低的那个，
+                // 去掉它把宽度让给摘要——摘要才是"不展开也知道在干什么"的关键。
+                val displayName = remember(item.name) { toolDisplayName(item.name) }
+                val summary = remember(item.name, item.input, labels) { toolSummary(item.name, item.input, labels) }
                 Text(
-                    text = labels.toolAwaiting,
-                    style = MaterialTheme.typography.labelSmall,
+                    text = displayName,
+                    style = MaterialTheme.typography.labelMedium,
                     fontFamily = JetbrainsMono,
-                    color = azure,
+                    color = if (item.isError) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
-            } else if (running) {
-                InkSpinner(size = 11.dp, color = azure)
-            } else {
-                // 折叠角标列表里每行、每次重组都要用；编辑类的 diff 是大字符串，
-                // remember 住，别在滚动和流式期间反复拼
-                val badge = remember(item, labels) { toolBadge(item, labels) }
-                badge?.let {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetbrainsMono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (awaiting) {
+                    // 这一格平时是转圈或角标，等待时换成一句话。手机上人常常切出去再回来，
+                    // 回来时满屏都在转，分不清哪张卡是在等自己 —— 这里必须直说
                     Text(
-                        text = it,
+                        text = labels.toolAwaiting,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetbrainsMono,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = azure,
                         maxLines = 1,
                     )
+                } else if (running) {
+                    InkSpinner(size = 11.dp, color = azure)
+                } else {
+                    // 折叠角标列表里每行、每次重组都要用；编辑类的 diff 是大字符串，
+                    // remember 住，别在滚动和流式期间反复拼
+                    val badge = remember(item, labels) { toolBadge(item, labels) }
+                    badge?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetbrainsMono,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -917,7 +934,9 @@ internal fun ToolEntry(
                 // 和主会话同一套条目渲染（见 SubagentConversation.kt）。以前这里是一份窄一号的
                 // 专用渲染，和主流各长各的
                 if (item.name in SUBAGENT_TOOLS) {
-                    LocalOpenSubagent.current?.let { open -> OpenSubagentRow(item, onOpen = { open(item.toolUseId) }) }
+                    LocalOpenSubagent.current?.let { open ->
+                        DisableSelection { OpenSubagentRow(item, onOpen = { open(item.toolUseId) }) }
+                    }
                 }
             }
         }

@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,13 +20,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import dev.min.code.R
 import dev.min.code.core.engine.AgentThread
 import dev.min.code.core.engine.PendingInteraction
 import dev.min.code.core.engine.awaitedToolName
+import dev.min.code.ui.richtext.AutoScrollSelectionContainer
 import dev.min.code.ui.richtext.MarkdownBlock
+import dev.min.code.ui.richtext.SelectableScope
 import dev.min.code.ui.theme.InkMotion
 import dev.min.code.ui.theme.sea
 
@@ -62,35 +65,49 @@ internal fun SubagentConversation(
         pendingToolUseId = pendingInteraction?.toolUseId,
     )
     val hasPrompt = !thread.prompt.isNullOrBlank()
+    val density = LocalDensity.current
+    val topInsetPx = with(density) { contentPadding.calculateTopPadding().toPx() }
+    val bottomInsetPx = with(density) { contentPadding.calculateBottomPadding().toPx() }
     CompositionLocalProvider(LocalAwaitingToolUseId provides awaiting) {
-        LazyColumn(
-            state = listState,
+        AutoScrollSelectionContainer(
+            scrollableState = listState,
+            topInsetPx = { topInsetPx },
+            bottomInsetPx = { bottomInsetPx },
+            resetKey = thread.threadId,
+            onAutoScroll = { follow.detach() },
             modifier = modifier.fillMaxSize(),
-            // 条目之间不能留白：一有间距，左轨道就断成一节一节
-            contentPadding = contentPadding,
         ) {
-            if (hasPrompt) {
-                item(key = "prompt") {
-                    SubagentPromptEntry(
-                        prompt = thread.prompt.orEmpty(),
-                        id = thread.threadId,
-                        isLast = blocks.isEmpty() && !thread.running,
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                // 条目之间不能留白：一有间距，左轨道就断成一节一节
+                contentPadding = contentPadding,
+            ) {
+                if (hasPrompt) {
+                    item(key = "prompt") {
+                        SubagentPromptEntry(
+                            prompt = thread.prompt.orEmpty(),
+                            id = thread.threadId,
+                            isLast = blocks.isEmpty() && !thread.running,
+                        )
+                    }
+                }
+                itemsIndexed(blocks, key = { _, block -> block.key }) { index, block ->
+                    TranscriptBlockEntry(
+                        block = block,
+                        isFirst = index == 0 && !hasPrompt,
+                        isLast = index == blocks.lastIndex && !thread.running,
+                        live = thread.running && index == blocks.lastIndex,
+                        manualExpanded = manualExpanded,
+                        labels = labels,
                     )
                 }
-            }
-            itemsIndexed(blocks, key = { _, block -> block.key }) { index, block ->
-                TranscriptBlockEntry(
-                    block = block,
-                    isFirst = index == 0 && !hasPrompt,
-                    isLast = index == blocks.lastIndex && !thread.running,
-                    live = thread.running && index == blocks.lastIndex,
-                    manualExpanded = manualExpanded,
-                    labels = labels,
-                )
-            }
-            if (thread.running || (blocks.isEmpty() && !hasPrompt)) {
-                item(key = "live") {
-                    SubagentLiveEntry(thread, isFirst = blocks.isEmpty() && !hasPrompt)
+                if (thread.running || (blocks.isEmpty() && !hasPrompt)) {
+                    item(key = "live") {
+                        DisableSelection {
+                            SubagentLiveEntry(thread, isFirst = blocks.isEmpty() && !hasPrompt)
+                        }
+                    }
                 }
             }
         }
@@ -105,24 +122,28 @@ internal fun SubagentConversation(
 private fun SubagentPromptEntry(prompt: String, id: String, isLast: Boolean) {
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     TranscriptEntry(marker = RailMarker.Dash, isFirst = true, isLast = isLast) {
-        Text(
-            stringResource(R.string.agent_prompt_label),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-        )
+        DisableSelection {
+            Text(
+                stringResource(R.string.agent_prompt_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            )
+        }
         AnimatedVisibility(visible = expanded, enter = InkMotion.expand, exit = InkMotion.collapse) {
-            SelectionContainer { MarkdownBlock(content = prompt, modifier = Modifier.fillMaxWidth()) }
+            SelectableScope { MarkdownBlock(content = prompt, modifier = Modifier.fillMaxWidth()) }
         }
         if (!expanded) {
-            Text(
-                prompt,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = PROMPT_PREVIEW_LINES,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().clickable { expanded = true },
-            )
+            DisableSelection {
+                Text(
+                    prompt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = PROMPT_PREVIEW_LINES,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().clickable { expanded = true },
+                )
+            }
         }
     }
 }

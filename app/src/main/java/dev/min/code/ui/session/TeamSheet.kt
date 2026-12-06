@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +38,8 @@ import dev.min.code.ui.components.InkSheet
 import dev.min.code.ui.components.LiveDot
 import dev.min.code.ui.components.RikkaConfirmDialog
 import dev.min.code.ui.components.Seal
+import dev.min.code.ui.richtext.AutoScrollSelectionContainer
+import dev.min.code.ui.richtext.SelectableScope
 import dev.min.code.ui.theme.JetbrainsMono
 import dev.min.code.ui.theme.sea
 
@@ -58,21 +60,31 @@ internal fun TeamSheet(
 ) {
     var confirmDisband by remember { mutableStateOf(false) }
     InkSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        val scrollState = rememberScrollState()
+        AutoScrollSelectionContainer(
+            scrollableState = scrollState,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            TeamHeader(team)
-            MembersSection(team, onOpenMember, onRelease)
-            TasksSection(team.tasks)
-            MessagesSection(team.messages)
-            if (team.active) {
-                InkButton(onClick = { confirmDisband = true }, tone = InkButtonTone.Paper, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.team_disband))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                DisableSelection {
+                    TeamHeader(team)
+                    MembersSection(team, onOpenMember, onRelease)
+                    TasksSection(team.tasks)
+                }
+                MessagesSection(team.messages)
+                if (team.active) {
+                    DisableSelection {
+                        InkButton(onClick = { confirmDisband = true }, tone = InkButtonTone.Paper, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.team_disband))
+                        }
+                    }
                 }
             }
         }
@@ -269,7 +281,7 @@ private fun MessagesSection(messages: List<TeamMessageView>) {
         if (messages.isEmpty()) {
             Text(stringResource(R.string.team_messages_empty), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            SelectionContainer {
+            SelectableScope {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     messages.forEach { MessageRow(it) }
                 }

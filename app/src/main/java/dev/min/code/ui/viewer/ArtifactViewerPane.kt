@@ -43,6 +43,7 @@ import dev.min.agent.spi.PreviewFile
 import dev.min.code.R
 import dev.min.code.ui.components.InkIconButton
 import dev.min.code.ui.components.InkSheet
+import dev.min.code.ui.richtext.AutoScrollSelectionContainer
 import dev.min.code.ui.richtext.MarkdownBlock
 import dev.min.code.ui.theme.JetbrainsMono
 import dev.min.code.ui.theme.sea
@@ -111,8 +112,15 @@ fun ArtifactViewerPane(
             }
             Box(Modifier.fillMaxSize()) {
                 if (file.mime == "text/markdown") {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        MarkdownBlock(content = file.text)
+                    val scrollState = rememberScrollState()
+                    AutoScrollSelectionContainer(
+                        scrollableState = scrollState,
+                        resetKey = file,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(16.dp)) {
+                            MarkdownBlock(content = file.text)
+                        }
                     }
                 } else {
                     // key(file)：换一个文件就新建 WebView，旧页面的脚本与状态不带过去

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -40,7 +39,9 @@ import dev.min.code.ui.components.PaperCard
 import dev.min.code.ui.components.PaperTone
 import dev.min.code.ui.components.SectionTitle
 import dev.min.code.ui.components.ToastType
+import dev.min.code.ui.richtext.AutoScrollSelectionContainer
 import dev.min.code.ui.richtext.MarkdownBlock
+import dev.min.code.ui.richtext.SelectableScope
 import dev.min.code.ui.theme.InkMotion
 import dev.min.code.ui.theme.JetbrainsMono
 import dev.min.code.util.writeClipboardText
@@ -222,14 +223,19 @@ fun AboutPage() {
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        Column(
+        AutoScrollSelectionContainer(
+            scrollableState = scrollState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(padding),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             Column(
                 modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -358,7 +364,7 @@ fun AboutPage() {
                                                             enter = InkMotion.expand,
                                                             exit = InkMotion.collapse,
                                                         ) {
-                                                            SelectionContainer {
+                                                            SelectableScope {
                                                                 // 正文是 Markdown 写的：以前按纯文本画，`**加粗**` 的星号
                                                                 // 和 `- ` 的减号原样显示在屏幕上。这是给人读的话，
                                                                 // 不是机器产物，所以也不该是等宽——版本号那行才是。
@@ -408,6 +414,7 @@ fun AboutPage() {
                 }
             }
         }
+        }
     }
 }
 
@@ -426,7 +433,7 @@ private fun QuickJsLicenseNotices() {
     InkTextButton(onClick = { open = !open }) {
         Text("QuickJS / c-vector MIT / quickjs-kt Apache-2.0 · " + stringResource(if (open) R.string.common_collapse else R.string.common_expand))
     }
-    if (open) SelectionContainer { Text(notices, style = MaterialTheme.typography.bodySmall) }
+    if (open) SelectableScope { Text(notices, style = MaterialTheme.typography.bodySmall) }
 }
 
 /**
@@ -500,7 +507,7 @@ private fun CrashReport(report: String?, onClear: () -> Unit) {
         val text = last.orEmpty()
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PaperCard(tone = PaperTone.Mid, padding = PaddingValues(12.dp)) {
-                SelectionContainer {
+                SelectableScope {
                     Text(
                         text,
                         style = MaterialTheme.typography.labelSmall,
